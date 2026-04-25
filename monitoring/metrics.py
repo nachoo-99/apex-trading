@@ -1,0 +1,136 @@
+"""Prometheus metrics exporter.
+
+We expose a small, focused set of metrics that match the runbook's
+observability requirements:
+
+* ``apex_orders_submitted_total{status}`` — counter
+* ``apex_signals_total{strategy,action}`` — counter
+* ``apex_risk_rejections_total{rule}`` — counter
+* ``apex_circuit_breaker_state{layer}`` — gauge (0=closed/armed, 1=half_open, 2=open/tripped)
+* ``apex_account_equity`` — gauge (float USD)
+* ``apex_open_positions`` — gauge
+* ``apex_learning_accuracy{strategy}`` — gauge
+* ``apex_bar_latency_seconds`` — histogram (quote → bar)
+* ``apex_signal_latency_seconds`` — histogram (bar → order submit)
+
+``prometheus_client`` is an optional dependency. When missing, all
+counters become silent no-ops so the rest of the pipeline keeps
+running. The exporter HTTP server is started from ``main.py`` only if
+``settings.monitoring.prometheus_port`` is non-zero.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+import structlog
+
+logger = structlog.get_logger(__name__)
+
+
+class _NoOp:
+    def labels(self, *args: Any, **kwargs: Any) -> "_NoOp":  # noqa: D401
+        return self
+
+    def inc(self, amount: float = 1.0) -> None:
+        pass
+
+    def set(self, value: float) -> None:
+        pass
+
+    def observe(self, value: float) -> None:
+        pass
+
+
+def _metric(factory: Any, *args: Any, **kwargs: Any) -> Any:
+    if factory is None:
+        return _NoOp()
+    try:
+        return factory(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("metrics.register_failed", name=args[0] if args else "?", error=str(exc))
+        return _NoOp()
+
+
+class Metrics:
+    """Lazily-initialised Prometheus metric holder."""
+
+    def __init__(self) -> None:
+        try:
+            from prometheus_client import (  # type: ignore[import-not-found]
+                Counter,
+                Gauge,
+                Histogram,
+            )
+
+            self._enabled = True
+        except Exception:
+            Counter = Gauge = Histogram = None  # type: ignore[assignment]
+            self._enabled = False
+
+        self.orders_submitted = _metric(
+            Counter, "apex_orders_submitted_total", "Submitted orders", ["status"]
+        )
+        self.signals_emitted = _metric(
+            Counter,
+            "apex_signals_total",
+            "Signals emitted by strategies",
+            ["strategy", "action"],
+        )
+        self.risk_rejections = _metric(
+            Counter, "apex_risk_rejections_total", "Risk rule rejections", ["rule"]
+        )
+        self.circuit_breaker = _metric(
+            Gauge,
+            "apex_circuit_breaker_state",
+            "Circuit breaker state (0=closed/armed, 1=half_open, 2=open/tripped)",
+            ["layer"],
+        )
+        self.equity = _metric(Gauge, "apex_account_equity", "Account equity (USD)")
+        self.positions_open = _metric(
+            Gauge, "apex_open_positions", "Number of open positions"
+        )
+        self.learning_accuracy = _metric(
+            Gauge, "apex_learning_accuracy", "Meta-learner OOS accuracy", ["strategy"]
+        )
+        self.bar_latency = _metric(
+            Histogram, "apex_bar_latency_seconds", "Quote→bar latency"
+        )
+        self.signal_latency = _metric(
+            Histogram,
+            "apex_signal_latency_seconds",
+            "Bar→order submit latency",
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+
+# Module-level singleton — imported throughout the code base.
+metrics = Metrics()
+
+
+def start_http_server(port: int) -> bool:
+    """Start the Prometheus scrape endpoint on ``port``. Returns whether
+    startup succeeded."""
+    if port <= 0:
+        logger.info("metrics.http_disabled")
+        return False
+    try:
+        from prometheus_client import start_http_server as _start  # type: ignore[import-not-found]
+    except Exception as exc:
+        logger.warning("metrics.http_unavailable", error=str(exc))
+        return False
+    try:
+        _start(port)
+        logger.info("metrics.http_started", port=port)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("metrics.http_start_failed", port=port, error=str(exc))
+        return False
+
+
+def track_risk_rejections(rules: Iterable[str]) -> None:
+    for rule in rules:
+        metrics.risk_rejections.labels(rule=rule).inc()

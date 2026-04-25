@@ -1,0 +1,100 @@
+[project]
+name = "apex-trading"
+version = "0.1.0"
+description = "APEX TRADING — self-improving automated trading system"
+requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "Proprietary" }
+authors = [{ name = "APEX TRADING" }]
+
+dependencies = [
+    # --- Broker / exchange SDKs ---
+    "alpaca-py>=0.30.0",
+    "ccxt>=4.3.0",
+    # --- Messaging & storage ---
+    "redis[hiredis]>=5.0.0",
+    "asyncpg>=0.29.0",
+    # --- HTTP / async ---
+    "aiohttp>=3.9.0",
+    "httpx>=0.27.0",
+    # --- API / control plane ---
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.29.0",
+    "websockets>=12.0",
+    # --- Observability ---
+    "prometheus-client>=0.20.0",
+    "structlog>=24.1.0",
+    # --- Validation & config ---
+    "pydantic>=2.6.0",
+    "pydantic-settings>=2.2.0",
+    "pyyaml>=6.0.1",
+    # --- Resilience & utilities ---
+    "tenacity>=8.2.0",
+    "orjson>=3.10.0",
+    "python-dateutil>=2.9.0",
+    # --- Phase 3+ (ML / NLP / news / notifications) ---
+    "scikit-learn>=1.4.0",
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "hmmlearn>=0.3.0",
+    "feedparser>=6.0.0",
+    "vaderSentiment>=3.3.2",
+    "python-telegram-bot>=21.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-cov>=5.0.0",
+    "mypy>=1.9.0",
+    "ruff>=0.3.0",
+    "freezegun>=1.4.0",
+    "types-PyYAML",
+    "types-python-dateutil",
+]
+backtest = [
+    "vectorbt>=0.26.0",
+    "matplotlib>=3.8.0",
+]
+
+[project.scripts]
+apex-trading = "main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["config", "connectors", "risk", "db", "monitoring"]
+force-include = { "models.py" = "models.py", "main.py" = "main.py" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "I", "N", "UP", "B", "A", "C4",
+    "SIM", "TCH", "RET", "ARG", "ERA", "PL", "RUF",
+]
+ignore = ["PLR0913", "PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG", "PLR2004", "ANN"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["ccxt.*", "alpaca.*", "hmmlearn.*", "vaderSentiment.*", "feedparser.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra -q --strict-markers"

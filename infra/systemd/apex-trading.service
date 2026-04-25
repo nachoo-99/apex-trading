@@ -1,0 +1,45 @@
+# APEX TRADING — systemd unit.
+#
+# Install on the Oracle Cloud VM as root:
+#   sudo cp infra/systemd/apex-trading.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now apex-trading
+#
+# Check:
+#   systemctl status apex-trading
+#   journalctl -u apex-trading -f
+#
+# Assumes the repo lives at /opt/apex-trading and Docker is installed.
+
+[Unit]
+Description=APEX TRADING — autonomous multi-broker trading bot
+Documentation=https://github.com/your-user/apex-trading
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/apex-trading
+EnvironmentFile=/opt/apex-trading/.env
+
+# Pull fresh images on each restart (cheap if cache hit, safe if updated)
+ExecStartPre=/usr/bin/docker compose pull --ignore-pull-failures
+ExecStart=/usr/bin/docker compose up -d --build --remove-orphans
+ExecStop=/usr/bin/docker compose down
+
+# Survive Docker daemon restarts
+Restart=on-failure
+RestartSec=30s
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

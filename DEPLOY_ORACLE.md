@@ -1,0 +1,296 @@
+# APEX TRADING — Deploy en Oracle Cloud Always Free
+
+Guía paso a paso para correr APEX 24/7 **gratis, para siempre**, en la tier
+"Always Free" de Oracle Cloud (Ampere A1, 4 OCPU / 24 GB RAM, arm64).
+
+> **Por qué Oracle Always Free:** Oracle ofrece hasta 4 OCPU Ampere A1 + 24 GB
+> RAM + 200 GB de block storage **sin caducidad**, siempre que la cuenta siga
+> en Free Tier. Es la única nube seria con una máquina arm64 de 24 GB gratuita
+> indefinidamente. APEX fue dockerizado multi-arch (arm64 + amd64) exactamente
+> por eso.
+
+---
+
+## 0. Pre-requisitos
+
+- Cuenta en Oracle Cloud (la creación pide tarjeta de crédito como verificación
+  pero no cobra si te quedás en Free Tier).
+- Keys de Alpaca **paper** (`https://alpaca.markets` → Paper Trading → Generate).
+- Una tu fork del repo en GitHub (para que `cloud-init` pueda clonarlo).
+- Opcional pero recomendado: bot de Telegram (`@BotFather`) + chat ID
+  (`@userinfobot`) para alertas.
+
+---
+
+## 1. Crear la VM Ampere A1
+
+En Oracle Cloud Console → **Compute → Instances → Create Instance**:
+
+| Campo                | Valor                                                      |
+|----------------------|------------------------------------------------------------|
+| Name                 | `apex-trading`                                             |
+| Image                | Canonical Ubuntu 22.04 (arm64)                             |
+| Shape                | `VM.Standard.A1.Flex`  **(Always Free eligible)**          |
+| OCPU                 | 4                                                          |
+| Memory (GB)          | 24                                                         |
+| VNIC                 | dejar la default                                           |
+| Public IP            | **Assign public IPv4 address**                             |
+| SSH keys             | pegá tu clave pública                                      |
+| Boot volume size     | 100 GB (tier gratuito llega a 200)                         |
+| Advanced → Initialization script | pegá el contenido de `infra/cloud-init.yaml` |
+
+> **Importante:** antes de pegar `cloud-init.yaml`, editá la línea
+> `git clone https://github.com/YOUR_USER/apex-trading.git` y reemplazá
+> `YOUR_USER` por tu usuario real de GitHub.
+
+Apretá **Create**. La VM tarda ~2 min en aprovisionarse y ~5 min más en terminar
+el cloud-init (instala Docker, clona el repo, prepara `.env`, instala el
+systemd unit).
+
+---
+
+## 2. Abrir puertos en la Security List
+
+La VM tiene firewall propio (`ufw`, ya configurado por cloud-init), pero Oracle
+tiene un firewall superior a nivel de subred.
+
+En la consola → **Networking → Virtual Cloud Networks → vcn-… → Security Lists
+→ Default Security List** → **Add Ingress Rules**:
+
+| Source CIDR | Protocol | Dest Port | Descripción               |
+|-------------|----------|-----------|---------------------------|
+| `0.0.0.0/0` | TCP      | `22`      | SSH (normalmente ya abierto) |
+| `0.0.0.0/0` | TCP      | `3000`    | Grafana                   |
+
+> **No exponemos 8000 al mundo.** El dashboard FastAPI queda bindeado a
+> `127.0.0.1:8000` dentro de la VM por defecto. Accedelo por SSH tunnel
+> (paso 5) o poné un reverse proxy (caddy/nginx) con TLS delante. Si
+> realmente querés exponerlo directo, fijate el paso 3 bis más abajo —
+> **requiere** generar `APEX_DASHBOARD_TOKEN`.
+
+> **Seguridad:** si querés que solo tu IP acceda a Grafana, reemplazá
+> `0.0.0.0/0` por `TU.IP.PUBLICA/32`. Podés averiguarla en
+> `https://ifconfig.me`.
+
+---
+
+## 3. Primer login + configurar secretos
+
+```bash
+ssh ubuntu@<PUBLIC_IP>
+cd /opt/apex-trading
+sudo nano .env
+```
+
+Llená como mínimo:
+
+```env
+APP_ENV=prod
+JSON_LOGS=1
+DRY_RUN=0
+
+ALPACA_API_KEY=PKXXXXXXXXXXXXXXXXXX
+ALPACA_API_SECRET=SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS
+ALPACA_PAPER=true
+
+POSTGRES_PASSWORD=<generá uno fuerte con `openssl rand -base64 24`>
+GRAFANA_PASSWORD=<generá uno fuerte con `openssl rand -base64 24`>
+
+APEX_DASHBOARD_TOKEN=<generá uno con `openssl rand -hex 32`>
+# Dejá el bind en 127.0.0.1:8000 salvo que estés seguro de lo que hacés:
+APEX_DASHBOARD_BIND=127.0.0.1:8000
+
+TELEGRAM_BOT_TOKEN=123456:AAE...
+TELEGRAM_CHAT_ID=98765432
+```
+
+### 3 bis. Exponer el dashboard al internet (opcional)
+
+Si querés entrar al dashboard sin SSH tunnel:
+
+1. Generá `APEX_DASHBOARD_TOKEN` con `openssl rand -hex 32` y guardalo.
+2. En `.env` cambiá `APEX_DASHBOARD_BIND=0.0.0.0:8000`.
+3. Abrí el puerto 8000 en la Security List (ver paso 2, pero con tu IP).
+4. Reiniciá: `sudo systemctl restart apex-trading`.
+5. Todas las requests tienen que incluir `Authorization: Bearer <TOKEN>`.
+
+Para algo más serio usá un reverse proxy (caddy/nginx) con TLS automático
+de Let's Encrypt — dejá el bind en loopback y que el proxy hable al bot
+por la red de docker.
+
+Permisos estrictos:
+```bash
+sudo chown ubuntu:ubuntu .env
+sudo chmod 600 .env
+```
+
+---
+
+## 4. Levantar el stack y habilitar auto-start
+
+```bash
+sudo systemctl enable --now apex-trading
+```
+
+Esto construye la imagen (la primera vez tarda 5-10 min en arm64 porque compila
+algunas wheels) y levanta los 5 containers: `apex-redis`, `apex-timescaledb`,
+`apex-trader`, `apex-prometheus`, `apex-grafana`.
+
+Verificación rápida:
+```bash
+docker compose ps
+curl -s http://localhost:8000/health
+curl -s http://localhost:8000/status | jq
+```
+
+Los logs:
+```bash
+sudo journalctl -u apex-trading -f             # systemd wrapper
+docker logs -f apex-trader                     # bot
+docker compose logs -f --tail=200              # todos
+```
+
+---
+
+## 5. Acceso al dashboard
+
+**Por defecto el dashboard solo escucha en `127.0.0.1:8000` dentro de la VM**
+(y dentro del container, en `0.0.0.0:8000` para que docker lo pueda
+proxyar al loopback del host). Para alcanzarlo desde tu laptop:
+
+```bash
+# Desde tu máquina:
+ssh -L 8000:127.0.0.1:8000 ubuntu@<PUBLIC_IP>
+# Y después abrí http://localhost:8000/status en el browser.
+# Si hay token configurado, añadí el header:
+curl -H "Authorization: Bearer $APEX_DASHBOARD_TOKEN" http://localhost:8000/status
+```
+
+- **Dashboard (FastAPI + WS):** accesible vía SSH tunnel como arriba, o
+  expuesto públicamente con token si seguiste el paso 3 bis.
+- **Grafana:** `http://<PUBLIC_IP>:3000` (usuario `admin`, password del `.env`).
+- **Prometheus** queda accesible solo desde dentro de la VM
+  (`127.0.0.1:9090`), no se expone al internet por diseño.
+
+Cambiá la password de Grafana en el primer login.
+
+---
+
+## 6. Verificar que todo corre
+
+Sanity checklist:
+
+1. `docker compose ps` muestra los 5 containers en estado `Up (healthy)`.
+2. `curl http://localhost:8000/health` devuelve `{"status":"ok"}`.
+3. `curl http://localhost:9091/metrics` devuelve métricas Prometheus.
+4. `docker logs apex-trader | grep "Connected to Alpaca"` tiene que aparecer.
+5. `docker logs apex-trader | grep "Reconciler"` sincronizó posiciones.
+6. Grafana levanta la fuente de datos Prometheus provisionada automáticamente.
+7. Si configuraste Telegram, te llega un mensaje de boot con el banner.
+
+---
+
+## 7. Operaciones de día a día
+
+**Reiniciar el stack (actualización):**
+```bash
+cd /opt/apex-trading
+git pull
+sudo systemctl restart apex-trading
+```
+El unit file re-buildea la imagen si el `Dockerfile` o el código cambiaron.
+
+**Parar solo el trader dejando infra viva:**
+```bash
+docker compose stop apex-trader
+```
+
+**Kill switch de emergencia** (el trader arranca pero rehúsa operar):
+```bash
+sudo nano .env   # KILL_SWITCH=1
+sudo systemctl restart apex-trading
+```
+
+**Resetear el risk breaker después de un disparo:**
+```bash
+docker exec apex-trader python -c "from risk.circuit_breaker import *; import asyncio; asyncio.run(ops_reset())"
+```
+(O hacé POST a `http://<PUBLIC_IP>:8000/risk/reset` desde el dashboard una vez
+tengas UI de admin — hoy se hace vía CLI o directamente en el objeto).
+
+**Rotar logs:** Docker ya está configurado (25 MB × 5 files por container en
+`cloud-init.yaml`). Para purgar manualmente:
+```bash
+docker compose down
+sudo docker system prune -f
+sudo systemctl start apex-trading
+```
+
+---
+
+## 8. Backups (opcional pero barato)
+
+TimescaleDB persiste en el volume `timescale_data`. Backup semanal a Object
+Storage (también tier free hasta 20 GB):
+
+```bash
+docker exec apex-timescaledb pg_dump -U apex apex | gzip > /home/ubuntu/apex-$(date +%F).sql.gz
+```
+
+Agendalo en cron:
+```bash
+crontab -e
+# 0 4 * * 0  docker exec apex-timescaledb pg_dump -U apex apex | gzip > /home/ubuntu/backups/apex-$(date +\%F).sql.gz
+```
+
+---
+
+## 9. Costo
+
+**Zero USD/mes** mientras:
+- Te quedes dentro de Always Free (1 VM A1 con ≤4 OCPU / ≤24 GB RAM).
+- No superes 10 TB de egress/mes (APEX apenas usa ~1 GB con scraping normal).
+- No uses Alpaca live — el paper endpoint es gratis.
+
+El único riesgo de costo involuntario es pasarte de Always Free límites: Oracle
+te manda email antes de empezar a cobrar. Revisá mensualmente la pestaña
+**Governance → Limits, Quotas, and Usage**.
+
+---
+
+## 10. Problemas frecuentes
+
+| Síntoma                                      | Causa probable                   | Fix                                        |
+|----------------------------------------------|----------------------------------|--------------------------------------------|
+| `docker compose up` falla con "no matching manifest for linux/arm64" | Imagen no multi-arch   | ya resuelto — nuestro Dockerfile es multi-arch, ejecutalo en la VM arm64 directamente |
+| `apex-trader` en restart loop                | `.env` mal o Alpaca rechaza keys | `docker logs apex-trader` y revisá las keys |
+| Dashboard no responde desde internet         | Security List no abrió 8000      | Agregá la ingress rule (paso 2)            |
+| Grafana muestra "No data"                    | Prometheus no alcanza al trader  | `docker exec apex-prometheus wget -qO- http://apex-trader:9091/metrics` |
+| `pip wheel` tarda una eternidad              | arm64 compila algunas libs       | es normal la primera vez (5–10 min). Después queda cacheado. |
+
+---
+
+## 11. Seguridad mínima
+
+1. Deshabilitá password login SSH — solo llave pública (`/etc/ssh/sshd_config`
+   → `PasswordAuthentication no` → `sudo systemctl reload ssh`).
+2. Password fuerte para `POSTGRES_PASSWORD` y `GRAFANA_PASSWORD`.
+3. Nunca committear `.env`. Ya está en `.gitignore`.
+4. Rotar las Alpaca keys cada ~90 días.
+5. Mantener el paper trading hasta tener >500 trades cerrados y un Sharpe
+   comprobado — el meta-learner empieza neutral y tarda en filtrar señales.
+
+---
+
+## 12. Ir a live
+
+Cuando quieras ejecutar con plata real:
+1. Generá las keys live de Alpaca en su dashboard.
+2. Cambiá en `.env`: `ALPACA_PAPER=false`.
+3. **Dejá `DRY_RUN=1` por al menos 48 hs en paralelo** para ver señales sin
+   ejecutar — `/positions` queda vacío pero `/signals` se llena.
+4. Cuando estés conforme, `DRY_RUN=0` y `sudo systemctl restart apex-trading`.
+5. Monitoreá el dashboard y Telegram las primeras 24 hs.
+
+El breaker de riesgo está armado por defecto y un drawdown del 20 % peak-to-
+trough lo dispara automáticamente. Un humano debe re-armarlo.

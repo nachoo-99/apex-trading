@@ -1,0 +1,31 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+.venv/
+venv/
+.env
+.env.local
+.env.*.local
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+
+# Local logs when in degraded mode (Rule 5).
+*.log
+logs/
+
+# Model artifacts — saved to object storage in prod.
+models/*.pkl
+models/*.joblib
+
+.idea/
+.vscode/
+.DS_Store

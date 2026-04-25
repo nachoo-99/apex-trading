@@ -1,0 +1,186 @@
+# APEX TRADING - production stack for Oracle Cloud Always Free (Ampere A1).
+# Target VM: 4 OCPU / 24 GB RAM / arm64.
+# Internal services (Postgres, Redis, Prometheus, FastAPI) bind to 127.0.0.1
+# only. Operators reach the dashboard via SSH tunnel or put a reverse proxy
+# (caddy/nginx) in front with TLS + the APEX_DASHBOARD_TOKEN bearer token.
+# Externally exposed: 3000 (Grafana, protected by GF_SECURITY_ADMIN_PASSWORD).
+
+services:
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: apex-redis
+    restart: always
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 1gb
+      --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1500M
+    networks:
+      - apex
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: apex-timescaledb
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-apex}
+      POSTGRES_USER: ${POSTGRES_USER:-apex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apex}
+      TS_TUNE_MEMORY: 4GB
+      TS_TUNE_NUM_CPUS: "2"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-apex} -d ${POSTGRES_DB:-apex}
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 6G
+    networks:
+      - apex
+
+  apex-trader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: apex-trading:latest
+    container_name: apex-trader
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-prod}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-1}
+      DRY_RUN: ${DRY_RUN:-0}
+      KILL_SWITCH: ${KILL_SWITCH:-0}
+      ALPACA_API_KEY: ${ALPACA_API_KEY}
+      ALPACA_API_SECRET: ${ALPACA_API_SECRET}
+      ALPACA_PAPER: ${ALPACA_PAPER:-true}
+      BINANCE_API_KEY: ${BINANCE_API_KEY:-}
+      BINANCE_API_SECRET: ${BINANCE_API_SECRET:-}
+      POSTGRES_DB: ${POSTGRES_DB:-apex}
+      POSTGRES_USER: ${POSTGRES_USER:-apex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apex}
+      POSTGRES_HOST: timescaledb
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      APEX_DASHBOARD_TOKEN: ${APEX_DASHBOARD_TOKEN:-}
+      APEX_DASHBOARD_HOST: ${APEX_DASHBOARD_HOST:-0.0.0.0}
+    ports:
+      # Bind FastAPI to loopback of the host. Use an SSH tunnel
+      # (`ssh -L 8000:127.0.0.1:8000 ubuntu@<VM>`) to reach it, or put
+      # a reverse proxy in front and change APEX_DASHBOARD_BIND below.
+      - "${APEX_DASHBOARD_BIND:-127.0.0.1:8000}:8000"
+      - "127.0.0.1:9091:9091"
+    volumes:
+      - apex_logs:/app/logs
+      - apex_models:/app/models_store
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request,sys;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3);sys.exit(0)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+    networks:
+      - apex
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: apex-prometheus
+    restart: always
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - apex-trader
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1G
+    networks:
+      - apex
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: apex-grafana
+    restart: always
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_INSTALL_PLUGINS: ""
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+      - timescaledb
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1G
+    networks:
+      - apex
+
+volumes:
+  redis_data:
+  timescale_data:
+  prometheus_data:
+  grafana_data:
+  apex_logs:
+  apex_models:
+
+networks:
+  apex:
+    driver: bridge

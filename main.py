@@ -1,0 +1,576 @@
+"""APEX TRADING entry point — Phase 2 orchestrator.
+
+Boot sequence (kept spec-verbatim for ``grep``-friendly logs)::
+
+    [INFO] Connected to Alpaca paper trading
+    [INFO] Risk engine initialized: max_dd=20%, max_pos=3
+    [INFO] Circuit breaker: ARMED
+    [INFO] Reconciler: positions synced (0 open)
+    [INFO] Awaiting market data...
+
+Phase 2 adds Redis Streams, strategies, execution engine, self-learning,
+news feed, Telegram notifier, Prometheus exporter and the FastAPI
+dashboard. Every subsystem is wired here and every subsystem degrades
+gracefully — if Redis is down we still boot (strategies just don't
+publish), if Postgres is down we still run (repo calls become no-ops),
+if FastAPI isn't installed we skip the dashboard. This is how we honour
+fault-tolerance rule 6: no optional subsystem may abort the trader.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import os
+import signal
+from types import FrameType
+from typing import Any
+
+import structlog
+
+from api import DashboardState, run_dashboard
+from api.app import WebSocketHub
+from config import Settings, get_settings
+from connectors import BrokerConnector, ConnectorError, build_connector
+from execution import ExecutionEngine
+from feeds import MarketDataFeed, OHLCVAggregator  # noqa: F401  (re-export proof)
+from feeds.aggregator import Bar
+from learning import LearningLoop, MetaLearnerRegistry, RegimeDetector
+from models import AccountSnapshot, Order, Signal
+from monitoring import BootLogger, TelegramNotifier, configure_logging, metrics, start_http_server
+from news import NewsFeed
+from risk import PositionReconciler, RiskEngine
+from risk.circuit_breaker import RiskTripReason, get_circuit_breaker
+from strategies import build_enabled_strategies
+from streaming import RedisBus, build_bus
+from streaming.bus import BusError
+
+logger = structlog.get_logger("apex.main")
+
+
+# ---------------------------------------------------------------------------
+# Arg parsing
+# ---------------------------------------------------------------------------
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="apex",
+        description="APEX Trading — autonomous multi-broker trading engine.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("paper", "live", "dry-run"),
+        default="paper",
+    )
+    parser.add_argument("--config", default=None)
+    parser.add_argument(
+        "--no-api",
+        action="store_true",
+        help="Disable the FastAPI dashboard even when available.",
+    )
+    parser.add_argument(
+        "--no-bus",
+        action="store_true",
+        help="Skip Redis bus setup — useful for fully offline boot tests.",
+    )
+    return parser.parse_args()
+
+
+# ---------------------------------------------------------------------------
+# Shutdown
+# ---------------------------------------------------------------------------
+
+
+def _install_signal_handlers(stop_event: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+
+    def _handler(sig: int, _: FrameType | None = None) -> None:
+        logger.warning("signal.received", signal=signal.Signals(sig).name)
+        stop_event.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _handler, sig, None)
+        except NotImplementedError:
+            signal.signal(sig, _handler)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Subsystem assembly helpers
+# ---------------------------------------------------------------------------
+
+
+async def _maybe_build_bus(settings: Settings, enable: bool) -> RedisBus | None:
+    if not enable:
+        logger.info("bus.disabled_cli")
+        return None
+    try:
+        return await build_bus(settings.redis)
+    except BusError as exc:
+        logger.warning("bus.unavailable", error=str(exc))
+        return None
+
+
+async def _ensure_stream_groups(bus: RedisBus | None, settings: Settings) -> None:
+    if bus is None:
+        return
+    cfg = settings.redis.streams
+    for stream in (cfg.market_data, cfg.signals, cfg.orders, cfg.fills, cfg.news):
+        with contextlib.suppress(Exception):
+            await bus.ensure_group(stream)
+
+
+async def _maybe_build_repo(settings: Settings) -> Any | None:
+    """Try to build a Postgres pool + Repository; return None on failure."""
+    try:
+        import asyncpg  # type: ignore[import-not-found]
+
+        from db.repository import Repository
+    except Exception as exc:  # noqa: BLE001
+        logger.info("repo.unavailable", error=str(exc))
+        return None
+    cfg = settings.postgres
+    try:
+        pool = await asyncpg.create_pool(
+            host=cfg.host,
+            port=cfg.port,
+            user=cfg.user,
+            password=cfg.password.get_secret_value(),
+            database=cfg.db,
+            min_size=cfg.pool_min,
+            max_size=cfg.pool_max,
+            command_timeout=cfg.statement_timeout_ms / 1000,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.info("repo.connect_failed", error=str(exc))
+        return None
+    logger.info("repo.connected", db=cfg.db, host=cfg.host)
+    return Repository(pool)
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator
+# ---------------------------------------------------------------------------
+
+
+async def run(settings: Settings, args: argparse.Namespace) -> int:
+    configure_logging(settings.app)
+    logger.info(
+        "apex.launching",
+        env=settings.app.env,
+        mode=args.mode,
+        dry_run=settings.dry_run,
+        kill_switch=settings.kill_switch,
+    )
+
+    if settings.kill_switch:
+        logger.error("apex.kill_switch_active")
+        print("[ERROR] KILL SWITCH is enabled — aborting boot.", flush=True)
+        return 2
+
+    # -- Broker connect ----------------------------------------------------
+    connector: BrokerConnector = build_connector(settings)
+    try:
+        await connector.connect()
+    except ConnectorError as exc:
+        logger.error("apex.connect_failed", error=str(exc))
+        print(f"[ERROR] Could not connect to broker: {exc}", flush=True)
+        return 3
+    BootLogger.connected(connector.name, _banner_mode(settings, args.mode))
+
+    # -- Risk engine + circuit breaker ------------------------------------
+    breaker = get_circuit_breaker()
+    engine = RiskEngine(settings.risk, breaker=breaker)
+    BootLogger.risk_initialized(
+        max_dd_pct=float(settings.risk.rules.max_drawdown_pct),
+        max_positions=settings.risk.rules.max_open_positions,
+    )
+    BootLogger.breaker_armed()
+    metrics.circuit_breaker.labels(layer="risk").set(0)
+
+    # -- Repo + reconciler -------------------------------------------------
+    repo = await _maybe_build_repo(settings)
+    reconciler = PositionReconciler(
+        connector,
+        ledger=None,
+        interval_seconds=settings.monitoring.reconciler_interval_seconds,
+        drift_alert_usd=settings.risk.circuit_breaker.drift_alert_usd,
+        breaker=breaker,
+    )
+    report = await reconciler.sync_on_startup()
+    matched = int(report.details.get("matched", "0"))
+    open_count = len(report.only_in_broker) + matched
+    BootLogger.reconciler_synced(open_count)
+    metrics.positions_open.set(open_count)
+
+    # -- Bus + streams -----------------------------------------------------
+    bus = await _maybe_build_bus(settings, enable=not args.no_bus)
+    await _ensure_stream_groups(bus, settings)
+    streams_cfg = settings.redis.streams
+    producers = {
+        "market_data": bus.producer(streams_cfg.market_data) if bus else None,
+        "signals": bus.producer(streams_cfg.signals) if bus else None,
+        "orders": bus.producer(streams_cfg.orders) if bus else None,
+        "fills": bus.producer(streams_cfg.fills) if bus else None,
+        "news": bus.producer(streams_cfg.news) if bus else None,
+    }
+
+    # -- Strategies --------------------------------------------------------
+    strategies = build_enabled_strategies(settings)
+    logger.info(
+        "strategies.enabled",
+        names=[s.context.strategy_id for s in strategies],
+    )
+
+    # -- Learning ----------------------------------------------------------
+    regime_detector = RegimeDetector(settings.learning)
+    learners = MetaLearnerRegistry()
+    for strat in strategies:
+        learners.ensure(
+            strat.context.strategy_id,
+            min_samples=settings.learning.min_training_samples,
+            holdout_pct=float(settings.learning.holdout_pct),
+            accept_threshold=float(settings.learning.oos_accuracy_threshold),
+            approve_threshold=float(settings.learning.oos_accuracy_threshold),
+        )
+    learning_loop = LearningLoop(
+        cfg=settings.learning,
+        registry=learners,
+        repo=repo,
+        strategy_ids=[s.context.strategy_id for s in strategies],
+    )
+    await learning_loop.start()
+
+    # -- Execution engine --------------------------------------------------
+    exec_engine = ExecutionEngine(
+        connector=connector,
+        risk_engine=engine,
+        strategies=strategies,
+        orders_producer=producers["orders"],
+        signals_producer=producers["signals"],
+        repo=repo,
+        regime_provider=regime_detector,
+        dry_run=settings.dry_run or args.mode == "dry-run",
+        account_cache_ttl_seconds=settings.monitoring.account_cache_ttl_seconds,
+    )
+
+    # Replay PENDING orders left over from a prior crash — must run after
+    # the execution engine is built but before we accept new signals.
+    try:
+        healed = await exec_engine.resync_orders_on_startup()
+        if healed:
+            logger.warning("apex.orders_resynced", healed=healed)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("apex.orders_resync_failed", error=str(exc))
+
+    # -- Dashboard state (needs execution + learning + news handles) ------
+    dash_state = DashboardState(
+        settings=settings,
+        circuit_breaker=breaker,
+        learners=learners,
+        connector_state=connector.name,
+    )
+    hub = WebSocketHub()
+
+    # -- News feed ---------------------------------------------------------
+    news_feed = NewsFeed(
+        producer=producers["news"],
+        symbols=settings.data_feeds.symbols,
+    )
+    dash_state.news_feed = news_feed
+    await news_feed.start()
+
+    # -- Notifier ----------------------------------------------------------
+    notifier = TelegramNotifier(settings.notifications)
+
+    def _on_breaker_trip(event: Any) -> None:
+        metrics.circuit_breaker.labels(layer="risk").set(2)
+        if settings.notifications.alerts.on_circuit_breaker:
+            notifier.fire_and_forget(
+                f"APEX circuit breaker TRIPPED: {event.reason} — {event.detail or ''}",
+                critical=True,
+            )
+
+    breaker.on_trip(_on_breaker_trip)
+
+    def _on_retrain(report: Any) -> None:
+        dash_state.last_retrain[report.strategy_id] = {
+            "accuracy": report.accuracy,
+            "samples": report.samples,
+            "activated": report.activated,
+            "version": report.version,
+        }
+        if report.accuracy is not None:
+            metrics.learning_accuracy.labels(strategy=report.strategy_id).set(
+                report.accuracy
+            )
+        if (
+            settings.notifications.alerts.on_model_degradation
+            and report.accuracy is not None
+            and report.accuracy < float(settings.learning.oos_accuracy_threshold)
+        ):
+            notifier.fire_and_forget(
+                f"model degraded: {report.strategy_id} OOS={report.accuracy:.3f}",
+            )
+
+    learning_loop.add_listener(_on_retrain)
+
+    # -- Market data feed --------------------------------------------------
+    feed_task: asyncio.Task[None] | None = None
+    feed: MarketDataFeed | None = None
+    if producers["market_data"] is not None:
+        feed = MarketDataFeed(
+            connector,
+            settings.data_feeds.symbols,
+            producers["market_data"],
+            bucket_seconds=60,
+            persister=repo,
+        )
+        feed_task = feed.start()
+
+    # -- Connector heartbeat + reconciler ---------------------------------
+    connector.start_heartbeat()
+    reconciler.start()
+
+    # -- Metrics HTTP ------------------------------------------------------
+    start_http_server(settings.monitoring.prometheus_port)
+
+    # -- Dashboard ---------------------------------------------------------
+    dashboard: tuple[Any, asyncio.Task[Any]] | None = None
+    if not args.no_api:
+        # Environment override > settings so operators can rotate the token
+        # without redeploying: `APEX_DASHBOARD_TOKEN=... docker compose restart`.
+        env_token = os.environ.get("APEX_DASHBOARD_TOKEN", "").strip()
+        configured_token = settings.monitoring.dashboard_token.get_secret_value()
+        dashboard_token = env_token or configured_token
+        env_host = os.environ.get("APEX_DASHBOARD_HOST", "").strip()
+        dashboard_host = env_host or settings.monitoring.dashboard_host
+        dashboard = await run_dashboard(
+            dash_state,
+            host=dashboard_host,
+            port=settings.monitoring.dashboard_port,
+            hub=hub,
+            auth_token=dashboard_token,
+        )
+
+    # -- Bar pump: bus → execution engine ---------------------------------
+    bar_task: asyncio.Task[None] | None = None
+    if bus is not None:
+        bar_task = asyncio.create_task(
+            _drain_bars_into_execution(
+                bus=bus,
+                stream=streams_cfg.market_data,
+                consumer_name="apex-exec",
+                exec_engine=exec_engine,
+                dash_state=dash_state,
+                hub=hub,
+                notifier=notifier,
+            ),
+            name="exec.bar_pump",
+        )
+
+    # -- Account snapshot refresh -----------------------------------------
+    snapshot_task = asyncio.create_task(
+        _refresh_account(connector, dash_state, hub),
+        name="account.snapshot",
+    )
+
+    BootLogger.awaiting_market_data()
+
+    stop_event = asyncio.Event()
+    _install_signal_handlers(stop_event)
+
+    exit_code = 0
+    try:
+        await stop_event.wait()
+    except asyncio.CancelledError:
+        pass
+    finally:
+        logger.info("apex.shutting_down")
+        for task in (bar_task, snapshot_task, feed_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        if feed is not None:
+            await feed.stop()
+        await learning_loop.stop()
+        await news_feed.stop()
+        if dashboard is not None:
+            server, task = dashboard
+            server.should_exit = True
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(task, timeout=5)
+        await reconciler.stop()
+        await connector.stop_heartbeat()
+        await connector.disconnect()
+        if breaker.is_tripped and breaker.last_event is not None:
+            logger.error(
+                "apex.exit_with_tripped_breaker",
+                reason=str(breaker.last_event.reason),
+            )
+            if breaker.last_event.reason != RiskTripReason.KILL_SWITCH:
+                exit_code = 4
+    _ = exec_engine  # silence unused warning in minimal boot paths
+    return exit_code
+
+
+# ---------------------------------------------------------------------------
+# Bar pump + account snapshot
+# ---------------------------------------------------------------------------
+
+
+async def _drain_bars_into_execution(
+    *,
+    bus: RedisBus,
+    stream: str,
+    consumer_name: str,
+    exec_engine: ExecutionEngine,
+    dash_state: DashboardState,
+    hub: WebSocketHub,
+    notifier: TelegramNotifier,
+) -> None:
+    """Consume market_data envelopes and feed them to the execution engine."""
+    await bus.ensure_group(stream)
+    consumer = bus.consumer(stream, consumer_name=consumer_name)
+
+    async def handler(envelope: Any) -> None:
+        try:
+            payload = envelope.payload if hasattr(envelope, "payload") else envelope
+            bar = _payload_to_bar(payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("exec.bar_pump.decode_failed", error=str(exc))
+            return
+        results = await exec_engine.on_bar(bar)
+        for res in results:
+            dash_state.record_signal(res.signal)
+            await hub.broadcast(
+                {
+                    "type": "signal",
+                    "symbol": res.signal.symbol,
+                    "action": res.signal.action.value,
+                    "approved": res.approved,
+                    "rejected": res.rejected,
+                    "reason": res.reason,
+                }
+            )
+            if res.order is not None:
+                dash_state.record_order(res.order)
+                metrics.orders_submitted.labels(status=res.order.status.value).inc()
+                await hub.broadcast(
+                    {
+                        "type": "order",
+                        "client_order_id": str(res.order.client_order_id),
+                        "symbol": res.order.symbol,
+                        "side": res.order.side.value,
+                        "quantity": str(res.order.quantity),
+                        "status": res.order.status.value,
+                    }
+                )
+            if res.rejected and res.rejections:
+                metrics.risk_rejections.labels(
+                    rule=res.rejections[0].rule or "unknown"
+                ).inc()
+
+    try:
+        await consumer.run(handler)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.error("exec.bar_pump.crashed", error=str(exc))
+
+
+async def _refresh_account(
+    connector: BrokerConnector,
+    dash_state: DashboardState,
+    hub: WebSocketHub,
+) -> None:
+    while True:
+        try:
+            snap = await connector.get_equity()
+            dash_state.update_account(snap)
+            _publish_equity_gauge(snap)
+            await hub.broadcast(
+                {
+                    "type": "equity",
+                    "equity": str(snap.equity),
+                    "cash": str(snap.cash),
+                }
+            )
+        except ConnectorError as exc:
+            logger.warning("account.refresh_failed", error=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("account.refresh_crashed", error=str(exc))
+        await asyncio.sleep(30)
+
+
+def _publish_equity_gauge(snap: AccountSnapshot) -> None:
+    with contextlib.suppress(Exception):
+        metrics.equity.set(float(snap.equity))
+
+
+# ---------------------------------------------------------------------------
+# Bar envelope decoder
+# ---------------------------------------------------------------------------
+
+
+def _payload_to_bar(payload: Any) -> Bar:
+    """Convert the ``raw`` market_data payload back into a :class:`Bar`."""
+    from datetime import datetime
+    from decimal import Decimal
+
+    return Bar(
+        symbol=payload["symbol"],
+        open=Decimal(str(payload["open"])),
+        high=Decimal(str(payload["high"])),
+        low=Decimal(str(payload["low"])),
+        close=Decimal(str(payload["close"])),
+        volume=int(payload.get("volume", 0)),
+        bucket_start=datetime.fromisoformat(payload["bucket_start"]),
+        bucket_end=datetime.fromisoformat(payload["bucket_end"]),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Banner helper
+# ---------------------------------------------------------------------------
+
+
+def _banner_mode(settings: Settings, requested: str) -> str:
+    if requested == "dry-run" or settings.dry_run:
+        return "dry-run"
+    if _connector_is_paper(settings):
+        return "paper"
+    return "live"
+
+
+def _connector_is_paper(settings: Settings) -> bool:
+    primary = settings.broker.primary.lower()
+    if primary == "alpaca":
+        return settings.broker.alpaca.paper
+    if primary == "binance":
+        return settings.broker.binance.testnet
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+
+
+def main() -> int:
+    args = _parse_args()
+    settings = get_settings(args.config)
+    try:
+        return asyncio.run(run(settings, args))
+    except KeyboardInterrupt:
+        print("[INFO] Interrupted.", flush=True)
+        return 0
+
+
+_ = (Order, Signal)  # keep imports stable for linters
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

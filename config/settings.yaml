@@ -1,0 +1,123 @@
+# APEX TRADING — static configuration.
+# Secrets NEVER go here — they come from environment variables loaded in
+# config/settings.py (pydantic-settings). Env-var interpolation is supported:
+# ${VAR:-default}.
+
+app:
+  env: ${APP_ENV:-dev}
+  log_level: ${LOG_LEVEL:-INFO}
+  json_logs: ${JSON_LOGS:-false}
+  timezone: UTC
+
+broker:
+  primary: alpaca
+  heartbeat_interval_seconds: 30
+  retry:
+    max_attempts: 5
+    initial_backoff_seconds: 0.5
+    max_backoff_seconds: 30.0
+  circuit_breaker:
+    failure_threshold: 5        # consecutive failures before connector CB opens
+    recovery_seconds: 60        # half-open retry after this much time
+  alpaca:
+    paper: true
+  binance:
+    testnet: true
+    futures: false
+  iol:
+    polling_interval_seconds: 5
+
+redis:
+  url: ${REDIS_URL:-redis://localhost:6379/0}
+  streams:
+    market_data: stream:market_data
+    signals: stream:signals
+    orders: stream:orders
+    fills: stream:fills
+    news: stream:news
+  consumer_group: apex
+
+postgres:
+  host: ${POSTGRES_HOST:-localhost}
+  port: ${POSTGRES_PORT:-5432}
+  db: ${POSTGRES_DB:-apex}
+  user: ${POSTGRES_USER:-apex}
+  password: ${POSTGRES_PASSWORD:-apex}
+  pool_min: 2
+  pool_max: 10
+  statement_timeout_ms: 5000
+
+data_feeds:
+  symbols:
+    - AAPL
+    - MSFT
+    - SPY
+  ohlcv_batch_window_ms: 100
+
+risk:
+  rules:
+    max_position_size_pct: 0.05      # R1: ≤5% equity per position
+    max_total_exposure_pct: 0.70     # R2: gross exposure ≤70% equity
+    max_drawdown_pct: 0.20           # R3: halt on 20% peak-to-trough
+    max_open_positions: 3            # R4
+    max_consecutive_losses: 4        # R5
+    cooldown_after_loss_minutes: 15  # R6
+  circuit_breaker:
+    auto_reset: false                # manual reset only per fault-tolerance rule 4
+    drift_alert_usd: 10.0
+  var:
+    confidence_level: 0.95
+    horizon_days: 1
+
+strategies:
+  mean_reversion:
+    enabled: true
+    symbols: [AAPL, MSFT, SPY]
+    rsi_period: 14
+    rsi_oversold: 30
+    rsi_overbought: 70
+    bb_period: 20
+    bb_std: 2.0
+  momentum:
+    enabled: false
+    ema_fast: 12
+    ema_slow: 26
+  sentiment_strategy:
+    enabled: false
+    min_sentiment_score: 0.3
+
+learning:
+  retrain_interval_hours: 6
+  min_training_samples: 500
+  oos_accuracy_threshold: 0.55       # below this, disable ML and use rules only
+  holdout_pct: 0.20
+  regime:
+    adx_trending_threshold: 25
+    adx_ranging_threshold: 20
+    atr_volatile_z_threshold: 2.0
+
+ai_research:
+  enabled: ${AI_RESEARCH_ENABLED:-false}
+  openai_api_key: ${OPENAI_API_KEY:-}
+  fmp_api_key: ${FMP_API_KEY:-}
+  min_catalyst_score: ${AI_MIN_CATALYST_SCORE:-75}
+  min_confidence: ${AI_MIN_CONFIDENCE:-0.65}
+  openai_model: ${OPENAI_MODEL:-gpt-4o-mini}
+  request_timeout_seconds: 20.0
+  earnings_provider: fmp
+  news_provider: alpaca
+
+monitoring:
+  prometheus_port: 9091
+  dashboard_port: 8000
+  reconciler_interval_seconds: 60
+
+notifications:
+  telegram:
+    enabled: false
+    bot_token: ${TELEGRAM_BOT_TOKEN:-}
+    chat_id: ${TELEGRAM_CHAT_ID:-}
+  alerts:
+    on_circuit_breaker: true
+    on_reconciler_drift: true
+    on_model_degradation: true

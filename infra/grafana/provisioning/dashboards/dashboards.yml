@@ -1,0 +1,10 @@
+apiVersion: 1
+
+providers:
+  - name: apex
+    type: file
+    folder: APEX
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards

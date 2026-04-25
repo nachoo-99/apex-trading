@@ -1,0 +1,101 @@
+#cloud-config
+# ---------------------------------------------------------------------------
+# APEX TRADING — cloud-init for Oracle Cloud Always Free (Ampere A1, arm64).
+#
+# Paste this file into "Show advanced options → Management → Initialization
+# script" when launching the VM, OR drop it on the instance and run:
+#   sudo cloud-init single --name cc_runcmd --file cloud-init.yaml
+#
+# What it does:
+#   1. Patches the OS.
+#   2. Installs Docker + Compose plugin + git.
+#   3. Creates /opt/apex-trading owned by the ubuntu user.
+#   4. Clones the repo (replace REPO_URL below with your fork).
+#   5. Copies .env.example to .env (you still need to SSH in and fill secrets).
+#   6. Enables the apex-trading systemd unit so the stack starts on every boot.
+#   7. Opens host firewall for ports 22/8000/3000 (Oracle's Security List is separate).
+#
+# Default OS image to pick: Canonical Ubuntu 22.04 for arm64.
+# ---------------------------------------------------------------------------
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - ufw
+  - jq
+  - htop
+  - unattended-upgrades
+
+write_files:
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "25m",
+          "max-file": "5"
+        },
+        "live-restore": true
+      }
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+runcmd:
+  # --- Install Docker from the official repo (arm64 native) ----------------
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+  - chmod a+r /etc/apt/keyrings/docker.gpg
+  - |
+    echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.gpg] \
+    https://download.docker.com/linux/ubuntu $(. /etc/os-release; echo $VERSION_CODENAME) stable" \
+    > /etc/apt/sources.list.d/docker.list
+  - apt-get update -y
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+
+  # --- Firewall (host level — Oracle Security List is separate) ------------
+  - ufw allow 22/tcp
+  - ufw allow 8000/tcp
+  - ufw allow 3000/tcp
+  - ufw --force enable
+
+  # --- Fetch the project ---------------------------------------------------
+  # >>> EDIT THIS LINE <<< with your own fork:
+  - git clone https://github.com/YOUR_USER/apex-trading.git /opt/apex-trading || true
+  - chown -R ubuntu:ubuntu /opt/apex-trading
+  - |
+    if [ ! -f /opt/apex-trading/.env ]; then
+      cp /opt/apex-trading/.env.example /opt/apex-trading/.env
+      chown ubuntu:ubuntu /opt/apex-trading/.env
+      chmod 600 /opt/apex-trading/.env
+    fi
+
+  # --- Install the systemd unit (auto-start on every VM boot) --------------
+  - cp /opt/apex-trading/infra/systemd/apex-trading.service /etc/systemd/system/
+  - systemctl daemon-reload
+  # Note: NOT enabling automatically — you need to fill .env first, then:
+  #   sudo systemctl enable --now apex-trading
+
+final_message: |
+  ==============================================================
+   APEX TRADING — VM provisioned.
+  ==============================================================
+   Next steps (SSH in as ubuntu@<public-ip>):
+     1. cd /opt/apex-trading
+     2. nano .env              # fill Alpaca keys + strong passwords
+     3. sudo systemctl enable --now apex-trading
+     4. docker compose ps
+     5. curl http://localhost:8000/health
+     6. Grafana → http://<public-ip>:3000
+  ==============================================================
