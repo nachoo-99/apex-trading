@@ -24,8 +24,7 @@ import asyncio
 import contextlib
 import os
 import signal
-from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -45,6 +44,9 @@ from risk.circuit_breaker import RiskTripReason, get_circuit_breaker
 from strategies import build_enabled_strategies
 from streaming import RedisBus, build_bus
 from streaming.bus import BusError
+
+if TYPE_CHECKING:
+    from types import FrameType
 
 logger = structlog.get_logger("apex.main")
 
@@ -128,7 +130,7 @@ async def _maybe_build_repo(settings: Settings) -> Any | None:
         import asyncpg  # type: ignore[import-not-found]
 
         from db.repository import Repository
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("repo.unavailable", error=str(exc))
         return None
     cfg = settings.postgres
@@ -143,7 +145,7 @@ async def _maybe_build_repo(settings: Settings) -> Any | None:
             max_size=cfg.pool_max,
             command_timeout=cfg.statement_timeout_ms / 1000,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("repo.connect_failed", error=str(exc))
         return None
     logger.info("repo.connected", db=cfg.db, host=cfg.host)
@@ -171,7 +173,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         return 2
 
     # -- Broker connect ----------------------------------------------------
-    connector: BrokerConnector = build_connector(settings)
+    connector: BrokerConnector = build_connector(settings, mode=args.mode)
     try:
         await connector.connect()
     except ConnectorError as exc:
@@ -262,7 +264,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         healed = await exec_engine.resync_orders_on_startup()
         if healed:
             logger.warning("apex.orders_resynced", healed=healed)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("apex.orders_resync_failed", error=str(exc))
 
     # -- Dashboard state (needs execution + learning + news handles) ------
@@ -440,7 +442,7 @@ async def _drain_bars_into_execution(
         try:
             payload = envelope.payload if hasattr(envelope, "payload") else envelope
             bar = _payload_to_bar(payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("exec.bar_pump.decode_failed", error=str(exc))
             return
         results = await exec_engine.on_bar(bar)
@@ -478,7 +480,7 @@ async def _drain_bars_into_execution(
         await consumer.run(handler)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("exec.bar_pump.crashed", error=str(exc))
 
 
@@ -501,7 +503,7 @@ async def _refresh_account(
             )
         except ConnectorError as exc:
             logger.warning("account.refresh_failed", error=str(exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("account.refresh_crashed", error=str(exc))
         await asyncio.sleep(30)
 

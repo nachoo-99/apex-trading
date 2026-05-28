@@ -1,5 +1,7 @@
 # APEX TRADING
 
+[![CI](https://github.com/nachoo-99/apex-trading/actions/workflows/ci.yml/badge.svg)](https://github.com/nachoo-99/apex-trading/actions/workflows/ci.yml)
+
 Self-improving automated trading system. Async-first Python 3.11+,
 Redis Streams as the event bus, TimescaleDB for time-series storage,
 FastAPI + Grafana for observability, scikit-learn for the learning loop.
@@ -30,6 +32,27 @@ pytest -v
 python main.py --mode paper
 ```
 
+> **Note:** `hmmlearn` (the HMM regime path) builds a C/C++ extension and is
+> **not** a base dependency — it lives in the optional `ml` extra. The regime
+> detector degrades to a heuristic when it is absent, so you only need it for
+> the HMM path: `pip install -e ".[dev,ml]"` (requires a compiler / MSVC on
+> Windows).
+
+### Reproducible install (uv)
+
+A fully pinned `uv.lock` is committed. To install the exact resolved
+versions (recommended for CI and prod parity):
+
+```bash
+pip install uv                    # or: pipx install uv
+uv sync --extra dev               # base + dev, from uv.lock (no ml/compiler)
+uv run pytest -v                  # run inside the locked environment
+```
+
+`uv sync` installs **only** what the lockfile pins. Add `--extra ml` to pull
+in `hmmlearn`, or `--extra backtest` for the vectorbt/matplotlib tooling.
+Regenerate the lock after editing `pyproject.toml` with `uv lock`.
+
 Expected boot sequence:
 
 ```
@@ -40,9 +63,17 @@ Expected boot sequence:
 [INFO] Awaiting market data...
 ```
 
-Without real Alpaca keys, set `DRY_RUN=1` in `.env` — a stub connector takes
-over so the full boot sequence still runs (the log line becomes
-`Connected to Alpaca paper trading (dry-run)`).
+Without any Alpaca keys, run in dry-run — a credential-free in-memory
+connector (`connectors/dry_run.py`) takes over, simulating fills against a
+synthetic price feed so the full boot sequence and signal pipeline still run:
+
+```bash
+DRY_RUN=1 python main.py --mode dry-run
+```
+
+The connector line becomes `Connected to Dry_Run dry-run trading`. Starting
+cash and the fallback fill price are configurable via `DRY_RUN_CASH`
+(default 100000) and `DRY_RUN_DEFAULT_PRICE` (default 100).
 
 ## Non-negotiables (fault tolerance)
 

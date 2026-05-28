@@ -36,7 +36,6 @@ dependencies = [
     "scikit-learn>=1.4.0",
     "numpy>=1.26.0",
     "pandas>=2.2.0",
-    "hmmlearn>=0.3.0",
     "feedparser>=6.0.0",
     "vaderSentiment>=3.3.2",
     "python-telegram-bot>=21.0",
@@ -56,6 +55,13 @@ dev = [
 backtest = [
     "vectorbt>=0.26.0",
     "matplotlib>=3.8.0",
+]
+# Optional ML extras. hmmlearn builds a C/C++ extension and needs a compiler
+# (MSVC on Windows), so it is NOT a base dependency — the regime detector
+# degrades to a heuristic when it is absent (see learning/regime.py). Install
+# with `pip install -e ".[ml]"` only when you want the HMM regime path.
+ml = [
+    "hmmlearn>=0.3.0",
 ]
 
 [project.scripts]
