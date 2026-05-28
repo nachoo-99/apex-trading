@@ -21,15 +21,18 @@ running. The exporter HTTP server is started from ``main.py`` only if
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 import structlog
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 logger = structlog.get_logger(__name__)
 
 
 class _NoOp:
-    def labels(self, *args: Any, **kwargs: Any) -> "_NoOp":  # noqa: D401
+    def labels(self, *args: Any, **kwargs: Any) -> _NoOp:
         return self
 
     def inc(self, amount: float = 1.0) -> None:
@@ -47,7 +50,7 @@ def _metric(factory: Any, *args: Any, **kwargs: Any) -> Any:
         return _NoOp()
     try:
         return factory(*args, **kwargs)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("metrics.register_failed", name=args[0] if args else "?", error=str(exc))
         return _NoOp()
 
@@ -126,7 +129,7 @@ def start_http_server(port: int) -> bool:
         _start(port)
         logger.info("metrics.http_started", port=port)
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("metrics.http_start_failed", port=port, error=str(exc))
         return False
 

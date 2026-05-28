@@ -27,13 +27,15 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Deque
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config.settings import LearningConfig
 from models import MarketRegime
-from strategies.features import FeatureValues
+
+if TYPE_CHECKING:
+    from config.settings import LearningConfig
+    from strategies.features import FeatureValues
 
 logger = structlog.get_logger(__name__)
 
@@ -43,12 +45,12 @@ _WINDOW = 120  # ~2 hours of 1-minute bars — enough for HMM convergence
 
 @dataclass(slots=True)
 class _SymbolWindow:
-    adx: Deque[float]
-    atr: Deque[float]
+    adx: deque[float]
+    atr: deque[float]
     last_regime: MarketRegime = MarketRegime.UNKNOWN
 
     @classmethod
-    def fresh(cls) -> "_SymbolWindow":
+    def fresh(cls) -> _SymbolWindow:
         return cls(
             adx=deque(maxlen=_WINDOW),
             atr=deque(maxlen=_WINDOW),
@@ -97,7 +99,7 @@ class RegimeDetector:
         if self._hmm_available and len(win.adx) >= 60:
             try:
                 return self._classify_hmm(win)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("learning.regime.hmm_failed", error=str(exc))
         return self._classify_heuristic(adx_now, atr_z)
 
@@ -112,13 +114,13 @@ class RegimeDetector:
         return MarketRegime.UNKNOWN
 
     def _classify_hmm(self, win: _SymbolWindow) -> MarketRegime:  # pragma: no cover
-        from hmmlearn.hmm import GaussianHMM  # type: ignore[import-not-found]
         import numpy as np  # type: ignore[import-not-found]
+        from hmmlearn.hmm import GaussianHMM  # type: ignore[import-not-found]
 
         atr_mean = sum(win.atr) / len(win.atr)
         atr_std = _stdev(win.atr) or 1.0
         obs = np.array(
-            [[adx, (atr - atr_mean) / atr_std] for adx, atr in zip(win.adx, win.atr)]
+            [[adx, (atr - atr_mean) / atr_std] for adx, atr in zip(win.adx, win.atr, strict=False)]
         )
         hmm = GaussianHMM(n_components=3, covariance_type="full", n_iter=25)
         hmm.fit(obs)
@@ -144,7 +146,7 @@ def _hmm_importable() -> bool:
     return True
 
 
-def _zscore(values: Deque[float]) -> float:
+def _zscore(values: deque[float]) -> float:
     if len(values) < 2:
         return 0.0
     mu = sum(values) / len(values)
@@ -154,7 +156,7 @@ def _zscore(values: Deque[float]) -> float:
     return (values[-1] - mu) / sd
 
 
-def _stdev(values: Deque[float]) -> float:
+def _stdev(values: deque[float]) -> float:
     if len(values) < 2:
         return 0.0
     mu = sum(values) / len(values)

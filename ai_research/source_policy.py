@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Iterable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from config import Settings
-
-from ai_research._http import JSONHTTPClient, ResearchHTTPError
+from ai_research._http import JSONHTTPClient
 from ai_research.models import NewsHeadline, SourceEvidence, SourceType
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from config import Settings
 
 _FORBIDDEN_HINTS = ("twitter.com", "x.com", "reddit.com", "discord", "telegram", "blog", "substack")
 _OFFICIAL_HINTS = ("sec.gov", "investor", "investors", "ir.")
@@ -108,8 +110,8 @@ class OfficialSourceVerifier:
         filing_dates = recent.get("filingDate", [])
         accession_numbers = recent.get("accessionNumber", [])
         primary_docs = recent.get("primaryDocument", [])
-        cutoff = datetime.now(timezone.utc) - timedelta(days=14)
-        for form, filing_date, accession, doc in zip(forms, filing_dates, accession_numbers, primary_docs):
+        cutoff = datetime.now(UTC) - timedelta(days=14)
+        for form, filing_date, accession, doc in zip(forms, filing_dates, accession_numbers, primary_docs, strict=False):
             if str(form) not in {"8-K", "10-Q", "10-K", "6-K", "20-F"}:
                 continue
             try:

@@ -12,7 +12,7 @@ Available strategies
 """
 
 from strategies.base import BaseStrategy, StrategyContext, StrategyState
-from strategies.features import FeatureWindow, FeatureValues
+from strategies.features import FeatureValues, FeatureWindow
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
 from strategies.registry import StrategyRegistry, build_enabled_strategies

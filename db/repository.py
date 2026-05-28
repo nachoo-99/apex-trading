@@ -17,16 +17,13 @@ builds, unit-test runs that use an in-memory fake).
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
-from uuid import UUID
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from config import PostgresConfig
 from models import (
     Fill,
     Order,
@@ -40,6 +37,12 @@ from models import (
     Trade,
     TradeStatus,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from uuid import UUID
+
+    from config import PostgresConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -258,7 +261,7 @@ class Repository:
                 position.unrealized_pnl,
                 position.realized_pnl,
                 position.opened_at,
-                datetime.now(tz=timezone.utc),
+                datetime.now(tz=UTC),
             )
 
     async def close_position(self, symbol: str) -> None:
@@ -403,24 +406,23 @@ class Repository:
             artifact_path      = EXCLUDED.artifact_path,
             is_active          = EXCLUDED.is_active
         """
-        async with self._conn() as conn:
-            async with conn.transaction():
-                if activate:
-                    await conn.execute(
-                        "UPDATE model_versions SET is_active = FALSE WHERE strategy_id = $1",
-                        strategy_id,
-                    )
+        async with self._conn() as conn, conn.transaction():
+            if activate:
                 await conn.execute(
-                    sql,
+                    "UPDATE model_versions SET is_active = FALSE WHERE strategy_id = $1",
                     strategy_id,
-                    version,
-                    oos_accuracy,
-                    sample_count,
-                    json.dumps(hyperparameters),
-                    json.dumps(feature_importance),
-                    artifact_path,
-                    activate,
                 )
+            await conn.execute(
+                sql,
+                strategy_id,
+                version,
+                oos_accuracy,
+                sample_count,
+                json.dumps(hyperparameters),
+                json.dumps(feature_importance),
+                artifact_path,
+                activate,
+            )
 
     # ---- risk events (audit) -------------------------------------------
 

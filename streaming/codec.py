@@ -25,9 +25,10 @@ via pydantic's own string round-trip.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from models import Fill, Order, Quote, Signal
@@ -83,7 +84,7 @@ class Envelope:
     kind: str
     payload: Any
     id: UUID = field(default_factory=uuid4)
-    produced_at: datetime = field(default_factory=lambda: datetime.now(tz=timezone.utc))
+    produced_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
 
     def to_fields(self) -> dict[str, str]:
         codec = _REGISTRY.get(self.kind)
@@ -116,6 +117,6 @@ def decode_envelope(fields: dict[str, str]) -> Envelope:
         produced_at=(
             datetime.fromisoformat(fields["ts"])
             if "ts" in fields
-            else datetime.now(tz=timezone.utc)
+            else datetime.now(tz=UTC)
         ),
     )

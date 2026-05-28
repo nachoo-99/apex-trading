@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import structlog
-
-from config import Settings
 
 from ai_research.ai_analyst import AIAnalyst
 from ai_research.earnings_watcher import EarningsBuckets, EarningsWatcher
@@ -20,6 +19,9 @@ from ai_research.source_policy import (
     evaluate_policy,
     evidence_from_headline,
 )
+
+if TYPE_CHECKING:
+    from config import Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -98,7 +100,7 @@ class CatalystEngine:
             headlines=news,
         )
         if official_match is not None:
-            sources = tuple([*sources, official_match])
+            sources = (*sources, official_match)
         policy = evaluate_policy(
             headlines=news,
             sources=sources,
@@ -162,7 +164,7 @@ class CatalystEngine:
             )
         return CatalystReport(
             symbol=symbol,
-            generated_at=datetime.now(timezone.utc),
+            generated_at=datetime.now(UTC),
             earnings=earnings_event,
             news=news,
             market_context=market_context,

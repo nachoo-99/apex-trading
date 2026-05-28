@@ -15,12 +15,14 @@ The strategy is regime-aware: in ``RANGING`` regimes we dampen confidence
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from feeds.aggregator import Bar
 from models import MarketRegime, Signal, SignalAction
 from strategies.base import BaseStrategy, StrategyContext
-from strategies.features import FeatureValues, FeatureWindow
+
+if TYPE_CHECKING:
+    from feeds.aggregator import Bar
+    from strategies.features import FeatureValues, FeatureWindow
 
 
 class MomentumStrategy(BaseStrategy):

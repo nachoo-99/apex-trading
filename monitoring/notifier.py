@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config.settings import NotificationsConfig
+if TYPE_CHECKING:
+    from config.settings import NotificationsConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -56,7 +58,7 @@ class TelegramNotifier:
 
         try:
             import aiohttp  # type: ignore[import-not-found]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("notifier.aiohttp_missing", error=str(exc))
             return NotificationResult(
                 sent=False, channel="telegram", reason="aiohttp_missing"
@@ -83,7 +85,7 @@ class TelegramNotifier:
                             channel="telegram",
                             reason=f"http_{resp.status}",
                         )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("notifier.telegram_failed", error=str(exc))
             return NotificationResult(
                 sent=False, channel="telegram", reason=str(exc)[:80]

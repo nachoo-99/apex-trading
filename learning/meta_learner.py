@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -106,7 +106,7 @@ class MetaLearner:
         row = [float(features.get(name, 0.0)) for name in self._features]
         try:
             proba = float(self._model.predict_proba([row])[0][1])
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "learning.meta.predict_failed",
                 strategy=self.strategy_id,
@@ -150,7 +150,7 @@ class MetaLearner:
             import numpy as np  # type: ignore[import-not-found]
             from sklearn.ensemble import RandomForestClassifier  # type: ignore[import-not-found]
             from sklearn.metrics import accuracy_score  # type: ignore[import-not-found]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info(
                 "learning.meta.sklearn_unavailable",
                 strategy=self.strategy_id,
@@ -205,7 +205,7 @@ class MetaLearner:
             clf.fit(np.array(X_train), np.array(y_train))
             y_pred = clf.predict(np.array(X_test))
             accuracy = float(accuracy_score(y_test, y_pred))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "learning.meta.train_failed",
                 strategy=self.strategy_id,
@@ -220,7 +220,7 @@ class MetaLearner:
 
         importance = {
             name: float(score)
-            for name, score in zip(feature_names, clf.feature_importances_.tolist())
+            for name, score in zip(feature_names, clf.feature_importances_.tolist(), strict=False)
         }
 
         version = _mint_version()
@@ -337,4 +337,4 @@ def _is_floatable(value: Any) -> bool:
 
 
 def _mint_version() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")

@@ -14,9 +14,12 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Iterable
+from typing import TYPE_CHECKING
 
-from feeds.aggregator import Bar
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from feeds.aggregator import Bar
 
 _ZERO = Decimal("0")
 
@@ -226,8 +229,7 @@ def _adx(state: _SymbolState, period: int) -> Decimal | None:
     denom = plus_di + minus_di
     if denom == 0:
         return _ZERO
-    dx = abs(plus_di - minus_di) / denom * Decimal("100")
-    return dx
+    return abs(plus_di - minus_di) / denom * Decimal("100")
 
 
 def _bollinger(

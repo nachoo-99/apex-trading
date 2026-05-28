@@ -63,7 +63,7 @@ class EarningsEvent:
         return self.eps_actual - self.eps_estimate
 
     @classmethod
-    def from_fmp(cls, payload: dict[str, Any], *, source: str) -> "EarningsEvent | None":
+    def from_fmp(cls, payload: dict[str, Any], *, source: str) -> EarningsEvent | None:
         raw_date = payload.get("date") or payload.get("reportedDate")
         if not raw_date:
             return None

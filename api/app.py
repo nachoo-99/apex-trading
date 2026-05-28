@@ -9,9 +9,10 @@ That keeps the HTTP surface isolated from trading-critical code paths.
 import asyncio
 import json
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Deque, Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 
@@ -38,11 +39,11 @@ class DashboardState:
     """
 
     settings: Settings
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     account: AccountSnapshot | None = None
     positions: list[Position] = field(default_factory=list)
-    recent_orders: Deque[Order] = field(default_factory=lambda: deque(maxlen=50))
-    recent_signals: Deque[Signal] = field(default_factory=lambda: deque(maxlen=100))
+    recent_orders: deque[Order] = field(default_factory=lambda: deque(maxlen=50))
+    recent_signals: deque[Signal] = field(default_factory=lambda: deque(maxlen=100))
     circuit_breaker: RiskCircuitBreaker | None = None
     news_feed: NewsFeed | None = None
     learners: MetaLearnerRegistry | None = None
@@ -64,7 +65,7 @@ class DashboardState:
     # ---- serialisers ---------------------------------------------------
 
     def status_payload(self) -> dict[str, Any]:
-        uptime = (datetime.now(timezone.utc) - self.started_at).total_seconds()
+        uptime = (datetime.now(UTC) - self.started_at).total_seconds()
         cb_state = (
             self.circuit_breaker.state.value
             if self.circuit_breaker is not None
@@ -134,7 +135,7 @@ class WebSocketHub:
             for ws in self._peers:
                 try:
                     await ws.send_text(frame)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     dead.append(ws)
             for ws in dead:
                 self._peers.discard(ws)
@@ -170,10 +171,15 @@ def build_app(
             Request,
             WebSocket,
             WebSocketDisconnect,
+        )
+        from fastapi import (
             status as http_status,
         )
-        from fastapi.responses import JSONResponse, PlainTextResponse  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001
+        from fastapi.responses import (  # type: ignore[import-not-found]
+            JSONResponse,
+            PlainTextResponse,
+        )
+    except Exception as exc:
         raise RuntimeError(f"fastapi unavailable: {exc}") from exc
 
     hub = hub or WebSocketHub()
@@ -217,7 +223,7 @@ def build_app(
             return JSONResponse(dashboard_state.status_payload())
         except HTTPException:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("api.status.failed", error=str(exc))
             return JSONResponse(
                 {"detail": "status unavailable"},
@@ -275,7 +281,7 @@ def build_app(
                 await ws.receive_text()
         except WebSocketDisconnect:
             pass
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("api.ws.failed", error=str(exc))
         finally:
             await hub.unregister(ws)
@@ -337,7 +343,7 @@ async def run_dashboard(
         return None
     try:
         import uvicorn  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("api.uvicorn_unavailable", error=str(exc))
         return None
 

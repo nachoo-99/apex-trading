@@ -17,15 +17,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
-from connectors import BrokerConnector
 from feeds.aggregator import Bar, OHLCVAggregator
-from models import Quote
-from streaming import StreamProducer
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from connectors import BrokerConnector
+    from models import Quote
+    from streaming import StreamProducer
 
 logger = structlog.get_logger(__name__)
 
@@ -92,7 +95,7 @@ class MarketDataFeed:
         except asyncio.CancelledError:
             log.info("feed.cancelled")
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.error("feed.crashed", error=str(exc))
             raise
 
@@ -121,5 +124,5 @@ class MarketDataFeed:
         if self._persister is not None:
             try:
                 await self._persister.insert_bar(bar)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("feed.persist_failed", error=str(exc))

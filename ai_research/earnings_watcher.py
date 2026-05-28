@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config import Settings
-
 from ai_research._http import JSONHTTPClient, ResearchHTTPError
 from ai_research.models import EarningsEvent, SourceEvidence, SourceType
+
+if TYPE_CHECKING:
+    from config import Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -109,6 +111,6 @@ class EarningsWatcher:
 
 
 def datetime_for_date(value: date):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    return datetime(value.year, value.month, value.day, tzinfo=UTC)

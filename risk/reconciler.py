@@ -18,20 +18,23 @@ Responsibilities
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
-from connectors import BrokerConnector
-from models import Position
 from risk.circuit_breaker import (
     RiskCircuitBreaker,
     RiskTripReason,
     get_circuit_breaker,
 )
+
+if TYPE_CHECKING:
+    from connectors import BrokerConnector
+    from models import Position
 
 logger = structlog.get_logger(__name__)
 
@@ -168,10 +171,8 @@ class PositionReconciler:
         if self._task is None:
             return
         self._task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await self._task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
         self._task = None
 
     async def _run_loop(self) -> None:
@@ -182,7 +183,7 @@ class PositionReconciler:
                 await asyncio.sleep(self._interval)
                 try:
                     await self._tick()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     log.error("reconciler.tick_failed", error=str(exc))
         except asyncio.CancelledError:
             log.info("reconciler.stopped")
@@ -247,7 +248,7 @@ class PositionReconciler:
 
         matched = len(broker_map.keys() & ledger_map.keys()) - len(mismatches)
         return DriftReport(
-            checked_at=datetime.now(tz=timezone.utc),
+            checked_at=datetime.now(tz=UTC),
             only_in_broker=only_broker,
             only_in_ledger=only_ledger,
             quantity_mismatches=tuple(mismatches),

@@ -19,14 +19,17 @@ exponential backoff); after the cap the envelope is copied to
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from config import RedisConfig
 from streaming.codec import Envelope, decode_envelope, encode_envelope
+
+if TYPE_CHECKING:
+    from config import RedisConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -81,7 +84,7 @@ class RedisBus:
                 name=stream, groupname=self._group, id="$", mkstream=True
             )
             logger.info("bus.group_created", stream=stream, group=self._group)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # redis raises ``BUSYGROUP Consumer Group name already exists``.
             if "BUSYGROUP" not in str(exc):
                 raise
@@ -111,7 +114,7 @@ class RedisBus:
     async def close(self) -> None:
         try:
             await self._client.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("bus.close_failed", error=str(exc))
 
 
@@ -125,7 +128,7 @@ async def build_bus(cfg: RedisConfig) -> RedisBus:
     client = aioredis.from_url(cfg.url, decode_responses=True)
     try:
         await client.ping()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise BusError(f"redis ping failed: {exc}") from exc
     return RedisBus(client, group=cfg.consumer_group)
 
@@ -216,10 +219,8 @@ class StreamConsumer:
         if self._task is None:
             return
         self._task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await self._task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
         self._task = None
 
     # ------------------------------------------------------------------
@@ -233,7 +234,7 @@ class StreamConsumer:
                 count=self._batch_size,
                 block=self._block_ms,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("bus.xreadgroup_failed", error=str(exc))
             await asyncio.sleep(1.0)
             return
@@ -256,7 +257,7 @@ class StreamConsumer:
     ) -> None:
         try:
             envelope = decode_envelope(fields)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.error("bus.decode_failed", entry_id=entry_id, error=str(exc))
             await self._send_to_dlq(fields, reason=f"decode: {exc}")
             await self._ack(entry_id)
@@ -265,7 +266,7 @@ class StreamConsumer:
         msg = MessageEnvelope(entry_id=entry_id, envelope=envelope)
         try:
             await handler(msg)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             retries = self._retry_counts.get(entry_id, 0) + 1
             self._retry_counts[entry_id] = retries
             log.warning(
@@ -286,7 +287,7 @@ class StreamConsumer:
     async def _ack(self, entry_id: str) -> None:
         try:
             await self._bus.client.xack(self._stream, self._bus.group, entry_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("bus.ack_failed", stream=self._stream, error=str(exc))
 
     async def _send_to_dlq(self, fields: dict[str, str], *, reason: str) -> None:
@@ -294,5 +295,5 @@ class StreamConsumer:
         payload["dlq_reason"] = reason
         try:
             await self._bus.client.xadd(self._dlq_stream, payload, maxlen=10_000)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("bus.dlq_failed", error=str(exc))

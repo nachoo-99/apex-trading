@@ -13,7 +13,6 @@ from risk.circuit_breaker import (
     RiskTripReason,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -101,7 +100,7 @@ def test_reset_is_idempotent_when_armed() -> None:
 def test_trip_fires_listeners() -> None:
     b = RiskCircuitBreaker()
     calls = []
-    b.on_trip(lambda event: calls.append(event))
+    b.on_trip(calls.append)
 
     b.trip_nowait(RiskTripReason.PANIC, "hi")
     assert len(calls) == 1

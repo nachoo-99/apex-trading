@@ -20,16 +20,20 @@ harmless (sentiment strategies weight *current* mood, not history).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Iterable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import structlog
 
-from streaming import StreamProducer
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from streaming import StreamProducer
 
 logger = structlog.get_logger(__name__)
 
@@ -208,7 +212,7 @@ def _parse_feed(source: str, body: str) -> list[_RawEntry]:
                 title=_strip_html(title_m.group(1).strip()),
                 link=link_m.group(1).strip(),
                 source=source,
-                published_at=datetime.now(timezone.utc),
+                published_at=datetime.now(UTC),
             )
         )
     return out
@@ -222,16 +226,16 @@ def _strip_html(text: str) -> str:
 
 def _coerce_datetime(raw: str) -> datetime:
     if not raw:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     try:
         from email.utils import parsedate_to_datetime
 
         dt = parsedate_to_datetime(raw)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt
     except Exception:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -245,11 +249,13 @@ class _SentimentEngine:
     def __init__(self) -> None:
         self._vader = None
         try:
-            from nltk.sentiment.vader import SentimentIntensityAnalyzer  # type: ignore[import-not-found]
+            from nltk.sentiment.vader import (
+                SentimentIntensityAnalyzer,  # type: ignore[import-not-found]
+            )
 
             self._vader = SentimentIntensityAnalyzer()
             logger.info("news.sentiment.vader_enabled")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info(
                 "news.sentiment.lexicon_mode",
                 reason=str(exc)[:120] or "vader_unavailable",
@@ -306,10 +312,8 @@ class NewsFeed:
         self._stopped.set()
         if self._task is not None:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
             self._task = None
 
     def latest(self, limit: int = 20) -> list[NewsItem]:
@@ -321,11 +325,11 @@ class NewsFeed:
         while not self._stopped.is_set():
             try:
                 await self.poll_once()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("news.feed.tick_failed", error=str(exc))
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=self._interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def poll_once(self) -> list[NewsItem]:
@@ -334,7 +338,7 @@ class NewsFeed:
         for url in self._feeds:
             try:
                 body = await asyncio.wait_for(_fetch(url), timeout=10)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("news.feed.fetch_failed", url=url, error=str(exc))
                 continue
             for entry in _parse_feed(url, body):
@@ -361,7 +365,7 @@ class NewsFeed:
                 if self._producer is not None:
                     try:
                         await self._producer.publish("news", item.as_payload())
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning("news.feed.publish_failed", error=str(exc))
         if fetched:
             logger.info("news.feed.cycle", new=len(fetched))
@@ -394,7 +398,7 @@ async def _fetch(url: str) -> str:
 
     def _sync() -> str:
         req = urllib.request.Request(url, headers={"User-Agent": "apex-trading/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
     return await asyncio.to_thread(_sync)

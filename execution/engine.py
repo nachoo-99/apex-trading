@@ -19,14 +19,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
 from connectors import BrokerConnector, ConnectorError
-from feeds.aggregator import Bar
 from models import (
     AccountSnapshot,
     MarketRegime,
@@ -39,9 +38,12 @@ from models import (
     SignalAction,
     TimeInForce,
 )
-from risk import RiskEngine, RiskRejection
-from strategies import BaseStrategy
-from streaming import StreamProducer
+
+if TYPE_CHECKING:
+    from feeds.aggregator import Bar
+    from risk import RiskEngine, RiskRejection
+    from strategies import BaseStrategy
+    from streaming import StreamProducer
 
 logger = structlog.get_logger(__name__)
 
@@ -150,7 +152,7 @@ class ExecutionEngine:
 
         try:
             open_orders = await self._repo.get_open_orders()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.recovery.fetch_failed", error=str(exc))
             return 0
 
@@ -164,7 +166,7 @@ class ExecutionEngine:
                 broker = await self._connector.get_order_by_client_id(
                     order.client_order_id
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "execution.recovery.broker_probe_failed",
                     client_order_id=str(order.client_order_id),
@@ -181,7 +183,7 @@ class ExecutionEngine:
                         "filled_quantity": broker.filled_quantity,
                         "average_fill_price": broker.average_fill_price,
                         "submitted_at": broker.submitted_at or order.submitted_at,
-                        "updated_at": datetime.now(tz=timezone.utc),
+                        "updated_at": datetime.now(tz=UTC),
                     }
                 )
                 await self._safe_upsert_order(merged, context="recovery")
@@ -198,7 +200,7 @@ class ExecutionEngine:
                 rejected = order.model_copy(
                     update={
                         "status": OrderStatus.REJECTED,
-                        "updated_at": datetime.now(tz=timezone.utc),
+                        "updated_at": datetime.now(tz=UTC),
                     }
                 )
                 await self._safe_upsert_order(rejected, context="recovery")
@@ -359,7 +361,7 @@ class ExecutionEngine:
         try:
             await self._repo.upsert_order(order)
             return True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error(
                 "execution.pre_write_failed_exc",
                 client_order_id=str(order.client_order_id),
@@ -372,7 +374,7 @@ class ExecutionEngine:
             return
         try:
             await self._repo.upsert_order(order)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error(
                 "execution.upsert_failed",
                 context=context,
@@ -385,7 +387,7 @@ class ExecutionEngine:
             return
         try:
             await self._repo.insert_signal(signal)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.signal_persist_failed", error=str(exc))
 
     async def _safe_publish_signal(self, signal: Signal) -> None:
@@ -393,7 +395,7 @@ class ExecutionEngine:
             return
         try:
             await self._signals_producer.publish("signal", signal)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.signal_publish_failed", error=str(exc))
 
     async def _safe_publish_order(self, order: Order) -> None:
@@ -401,7 +403,7 @@ class ExecutionEngine:
             return
         try:
             await self._orders_producer.publish("order", order)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.order_publish_failed", error=str(exc))
 
     async def _safe_insert_risk_event(
@@ -423,7 +425,7 @@ class ExecutionEngine:
                 reason=reason,
                 context=context,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.risk_event_persist_failed", error=str(exc))
 
     async def refresh_account(self) -> AccountSnapshot:
@@ -455,7 +457,7 @@ class ExecutionEngine:
         try:
             if self._repo is not None:
                 return await self._repo.get_open_positions()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("execution.repo_positions_failed", error=str(exc))
         return await self._connector.get_positions()
 
@@ -467,7 +469,7 @@ class ExecutionEngine:
         for s in self._strategies:
             try:
                 s.acknowledge_fill(symbol, side)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("execution.ack_fill_failed", strategy=s.strategy_id, error=str(exc))
         self._cached_account_at = 0.0  # force refresh on next _get_account
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -16,7 +16,7 @@ def _q(sym: str, bid: str, ask: str, ts: datetime) -> Quote:
 
 
 def _minute(m: int, s: int = 0) -> datetime:
-    return datetime(2026, 4, 22, 9, m, s, tzinfo=timezone.utc)
+    return datetime(2026, 4, 22, 9, m, s, tzinfo=UTC)
 
 
 def test_first_quote_opens_bucket_no_emit() -> None:

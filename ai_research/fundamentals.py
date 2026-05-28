@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal
-
-from config import Settings
+from typing import TYPE_CHECKING
 
 from ai_research._http import JSONHTTPClient, ResearchHTTPError
 from ai_research.models import EarningsEvent, FundamentalSnapshot, SourceEvidence, SourceType
+
+if TYPE_CHECKING:
+    from config import Settings
 
 
 class FundamentalsWatcher:
@@ -115,6 +117,6 @@ def _decimal_or_none(value: object) -> Decimal | None:
 
 
 def _utcnow():
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)

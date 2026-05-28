@@ -6,7 +6,7 @@ able — every assertion maps 1:1 to a validator in ``models.py``.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -28,7 +28,6 @@ from models import (
     Trade,
     TradeStatus,
 )
-
 
 # ---------------------------------------------------------------------------
 # Signal
@@ -61,12 +60,12 @@ def test_signal_confidence_bounds() -> None:
 
 
 def _base_order(**overrides) -> Order:  # type: ignore[no-untyped-def]
-    kwargs = dict(
-        symbol="AAPL",
-        side=Side.BUY,
-        order_type=OrderType.MARKET,
-        quantity=Decimal("10"),
-    )
+    kwargs = {
+        "symbol": "AAPL",
+        "side": Side.BUY,
+        "order_type": OrderType.MARKET,
+        "quantity": Decimal("10"),
+    }
     kwargs.update(overrides)
     return Order(**kwargs)
 
@@ -156,7 +155,7 @@ def _position(qty: Decimal, price: Decimal = Decimal("100")) -> Position:
         average_entry_price=Decimal("100"),
         current_price=price,
         unrealized_pnl=Decimal("0"),
-        opened_at=datetime.now(tz=timezone.utc),
+        opened_at=datetime.now(tz=UTC),
     )
 
 
@@ -184,7 +183,7 @@ def _open_trade(side: Side = Side.BUY) -> Trade:
         entry_price=Decimal("100"),
         entry_quantity=Decimal("10"),
         entry_order_id=uuid4(),
-        entry_time=datetime.now(tz=timezone.utc),
+        entry_time=datetime.now(tz=UTC),
     )
 
 
@@ -193,7 +192,7 @@ def test_trade_close_long_profit() -> None:
     closed = t.close(
         exit_price=Decimal("110"),
         exit_order_id=uuid4(),
-        exit_time=datetime.now(tz=timezone.utc),
+        exit_time=datetime.now(tz=UTC),
     )
     assert closed.status == TradeStatus.CLOSED
     assert closed.realized_pnl == Decimal("100")  # (110-100)*10
@@ -205,7 +204,7 @@ def test_trade_close_short_profit() -> None:
     closed = t.close(
         exit_price=Decimal("90"),
         exit_order_id=uuid4(),
-        exit_time=datetime.now(tz=timezone.utc),
+        exit_time=datetime.now(tz=UTC),
     )
     assert closed.realized_pnl == Decimal("100")  # (90-100)*10*-1
     assert closed.is_win is True
@@ -216,7 +215,7 @@ def test_trade_commission_subtracted() -> None:
     closed = t.close(
         exit_price=Decimal("110"),
         exit_order_id=uuid4(),
-        exit_time=datetime.now(tz=timezone.utc),
+        exit_time=datetime.now(tz=UTC),
         commission=Decimal("5"),
     )
     assert closed.realized_pnl == Decimal("95")
@@ -232,7 +231,7 @@ def test_closed_trade_cannot_miss_fields() -> None:
             entry_price=Decimal("100"),
             entry_quantity=Decimal("10"),
             entry_order_id=uuid4(),
-            entry_time=datetime.now(tz=timezone.utc),
+            entry_time=datetime.now(tz=UTC),
             status=TradeStatus.CLOSED,
         )
 
