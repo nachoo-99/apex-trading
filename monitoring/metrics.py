@@ -101,6 +101,12 @@ class Metrics:
             "apex_signal_latency_seconds",
             "Bar→order submit latency",
         )
+        self.dlq_messages = _metric(
+            Counter,
+            "apex_bus_dlq_messages_total",
+            "Messages escalated to the dead-letter queue",
+            ["stream"],
+        )
 
     @property
     def enabled(self) -> bool:

@@ -347,13 +347,18 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         dashboard_token = env_token or configured_token
         env_host = os.environ.get("APEX_DASHBOARD_HOST", "").strip()
         dashboard_host = env_host or settings.monitoring.dashboard_host
-        dashboard = await run_dashboard(
-            dash_state,
-            host=dashboard_host,
-            port=settings.monitoring.dashboard_port,
-            hub=hub,
-            auth_token=dashboard_token,
-        )
+        try:
+            dashboard = await run_dashboard(
+                dash_state,
+                host=dashboard_host,
+                port=settings.monitoring.dashboard_port,
+                hub=hub,
+                auth_token=dashboard_token,
+            )
+        except RuntimeError as exc:
+            logger.error("api.start_failed", error=str(exc))
+            print(f"[ERROR] Dashboard: {exc}", flush=True)
+            return 3
 
     # -- Bar pump: bus → execution engine ---------------------------------
     bar_task: asyncio.Task[None] | None = None

@@ -296,3 +296,9 @@ class StreamConsumer:
             await self._bus.client.xadd(self._dlq_stream, payload, maxlen=10_000)
         except Exception as exc:  # noqa: BLE001
             logger.error("bus.dlq_failed", error=str(exc))
+            return
+        try:
+            from monitoring.metrics import metrics  # deferred — avoids circular import
+            metrics.dlq_messages.labels(stream=self._stream).inc()
+        except Exception:  # noqa: BLE001
+            pass
