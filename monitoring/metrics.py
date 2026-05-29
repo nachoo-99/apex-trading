@@ -104,6 +104,12 @@ class Metrics:
             "apex_signal_latency_seconds",
             "Bar→order submit latency",
         )
+        self.dlq_messages = _metric(
+            Counter,
+            "apex_bus_dlq_messages_total",
+            "Messages escalated to the dead-letter queue",
+            ["stream"],
+        )
 
     def initialize_labels(self, strategy_ids: list[str]) -> None:
         """Pre-seed all known label combinations so metrics appear in Prometheus

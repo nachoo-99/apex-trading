@@ -401,11 +401,9 @@ async def run_dashboard(
 
     is_loopback = host in {"127.0.0.1", "localhost", "::1"}
     if not auth_token and not is_loopback:
-        logger.error(
-            "api.unauthenticated_public_bind",
-            host=host,
-            port=port,
-            remediation="set APEX_DASHBOARD_TOKEN or bind to 127.0.0.1",
+        raise RuntimeError(
+            f"refusing to bind dashboard to {host}:{port} without APEX_DASHBOARD_TOKEN — "
+            "set the token or bind to 127.0.0.1"
         )
 
     config = uvicorn.Config(
