@@ -356,6 +356,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
 
     # -- Metrics HTTP ------------------------------------------------------
     start_http_server(settings.monitoring.prometheus_port)
+    metrics.initialize_labels([s.context.strategy_id for s in strategies])
 
     # -- Dashboard ---------------------------------------------------------
     dashboard: tuple[Any, asyncio.Task[Any]] | None = None

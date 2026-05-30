@@ -281,6 +281,13 @@ def build_app(
                 status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         await cb.reset(operator=operator)
+        # Keep Prometheus in sync — the trip listener sets this to 2 but
+        # a manual reset via API never fired the listener path.
+        try:
+            from monitoring.metrics import metrics as _metrics
+            _metrics.circuit_breaker.labels(layer="risk").set(0)
+        except Exception:
+            pass
         return JSONResponse({"status": "armed", "reset_by": operator})
 
     @app.websocket("/ws")

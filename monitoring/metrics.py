@@ -105,6 +105,22 @@ class Metrics:
             "Bar→order submit latency",
         )
 
+    def initialize_labels(self, strategy_ids: list[str]) -> None:
+        """Pre-seed all known label combinations so metrics appear in Prometheus
+        at value 0 from startup — Grafana shows 0 instead of 'No data'."""
+        self.circuit_breaker.labels(layer="risk").set(0)
+        for sid in strategy_ids:
+            self.learning_accuracy.labels(strategy=sid).set(0)
+            for action in ("ENTER_LONG", "ENTER_SHORT", "EXIT_LONG", "EXIT_SHORT"):
+                self.signals_emitted.labels(strategy=sid, action=action)
+        for status in ("ok", "rejected", "failed"):
+            self.orders_submitted.labels(status=status)
+        for rule in (
+            "max_position_size", "max_total_exposure", "max_drawdown",
+            "max_open_positions", "max_consecutive_losses", "cooldown",
+        ):
+            self.risk_rejections.labels(rule=rule)
+
     @property
     def enabled(self) -> bool:
         return self._enabled
