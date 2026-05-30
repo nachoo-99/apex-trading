@@ -217,6 +217,14 @@ class BrokerConnector(ABC):
         """
         return None
 
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[Any]:
+        """Fetch the last ``limit`` 1-minute bars for strategy feature warm-up.
+
+        Returns an empty list for connectors that do not support historical data
+        (dry-run, IOL, tests) so callers never need to branch on connector type.
+        """
+        return []
+
     async def heartbeat(self) -> bool:
         """Single heartbeat probe. Default calls ``get_equity``."""
         try:

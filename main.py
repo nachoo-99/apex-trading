@@ -267,6 +267,22 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     except Exception as exc:
         logger.error("apex.orders_resync_failed", error=str(exc))
 
+    # -- Strategy warm-up: seed feature windows with historical bars ------
+    # Without this, Bollinger/RSI need 20+ live bars before any signal fires
+    # (≈20 min after open). Seeding from the last trading day lets the strategy
+    # start evaluating signals on the very first bar Monday morning.
+    warmup_symbols = list({s for strat in strategies for s in strat.symbols})
+    for sym in warmup_symbols:
+        try:
+            hist_bars = await connector.get_historical_bars(sym, limit=80)
+            if hist_bars:
+                for strat in strategies:
+                    if sym in strat.symbols:
+                        strat.features.seed(sym, hist_bars)
+                logger.info("apex.warmup_seeded", symbol=sym, bars=len(hist_bars))
+        except Exception as exc:
+            logger.warning("apex.warmup_failed", symbol=sym, error=str(exc))
+
     # -- Dashboard state (needs execution + learning + news handles) ------
     dash_state = DashboardState(
         settings=settings,
@@ -280,6 +296,8 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     news_feed = NewsFeed(
         producer=producers["news"],
         symbols=settings.data_feeds.symbols,
+        alpaca_api_key=settings.alpaca_api_key.get_secret_value(),
+        alpaca_api_secret=settings.alpaca_api_secret.get_secret_value(),
     )
     dash_state.news_feed = news_feed
     await news_feed.start()

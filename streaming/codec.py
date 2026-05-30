@@ -70,8 +70,11 @@ for _kind, _model in (
     )
 
 
-# Plain JSON payloads (e.g., news events, heartbeats).
+# Plain JSON payloads (e.g., heartbeats).
 register_codec("raw", encode=json.dumps, decode=json.loads)
+
+# News events — dict payload, plain JSON round-trip.
+register_codec("news", encode=json.dumps, decode=json.loads)
 
 
 # ---------------------------------------------------------------------------

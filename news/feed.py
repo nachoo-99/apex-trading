@@ -277,7 +277,7 @@ class _SentimentEngine:
 
 
 class NewsFeed:
-    """Polls RSS feeds every ``interval`` seconds and publishes news items."""
+    """Polls RSS feeds + Alpaca News every ``interval`` seconds."""
 
     def __init__(
         self,
@@ -287,6 +287,8 @@ class NewsFeed:
         symbols: Iterable[str] | None = None,
         poll_interval_seconds: int = 120,
         dedup_capacity: int = 2048,
+        alpaca_api_key: str = "",
+        alpaca_api_secret: str = "",
     ) -> None:
         self._producer = producer
         self._feeds = tuple(feeds or _DEFAULT_FEEDS)
@@ -297,6 +299,8 @@ class NewsFeed:
         self._sentiment = _SentimentEngine()
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        self._alpaca_key = alpaca_api_key
+        self._alpaca_secret = alpaca_api_secret
         self._last_items: list[NewsItem] = []
 
     # ---- lifecycle ----------------------------------------------------
@@ -335,6 +339,8 @@ class NewsFeed:
     async def poll_once(self) -> list[NewsItem]:
         """Fetch all feeds once, publish fresh items, return them."""
         fetched: list[NewsItem] = []
+
+        # --- RSS feeds ---
         for url in self._feeds:
             try:
                 body = await asyncio.wait_for(_fetch(url), timeout=10)
@@ -342,34 +348,109 @@ class NewsFeed:
                 logger.warning("news.feed.fetch_failed", url=url, error=str(exc))
                 continue
             for entry in _parse_feed(url, body):
-                item_id = hashlib.sha1(entry.link.encode("utf-8")).hexdigest()[:16]
-                if item_id in self._seen:
-                    continue
-                self._seen[item_id] = None
-                if len(self._seen) > self._seen_cap:
-                    self._seen.popitem(last=False)
-                sentiment = self._sentiment.score(entry.title)
-                item = NewsItem(
-                    id=item_id,
-                    title=entry.title,
-                    link=entry.link,
-                    source=entry.source,
-                    published_at=entry.published_at,
-                    sentiment=sentiment,
-                    symbols=_extract_symbols(entry.title, self._symbols),
-                )
-                fetched.append(item)
-                self._last_items.append(item)
-                if len(self._last_items) > 200:
-                    self._last_items = self._last_items[-200:]
-                if self._producer is not None:
-                    try:
-                        await self._producer.publish("news", item.as_payload())
-                    except Exception as exc:
-                        logger.warning("news.feed.publish_failed", error=str(exc))
+                item = self._make_item(entry.link, entry.title, entry.source, entry.published_at)
+                if item is not None:
+                    fetched.append(item)
+
+        # --- Alpaca News API (reliable, symbol-aware, financial-specific) ---
+        if self._alpaca_key and self._symbols:
+            alpaca_items = await self._poll_alpaca_news()
+            fetched.extend(alpaca_items)
+
+        for item in fetched:
+            self._last_items.append(item)
+            if len(self._last_items) > 200:
+                self._last_items = self._last_items[-200:]
+            if self._producer is not None:
+                try:
+                    await self._producer.publish("news", item.as_payload())
+                except Exception as exc:
+                    logger.warning("news.feed.publish_failed", error=str(exc))
+
         if fetched:
             logger.info("news.feed.cycle", new=len(fetched))
         return fetched
+
+    def _make_item(
+        self,
+        link: str,
+        title: str,
+        source: str,
+        published_at: datetime,
+    ) -> NewsItem | None:
+        item_id = hashlib.sha1(link.encode("utf-8")).hexdigest()[:16]
+        if item_id in self._seen:
+            return None
+        self._seen[item_id] = None
+        if len(self._seen) > self._seen_cap:
+            self._seen.popitem(last=False)
+        return NewsItem(
+            id=item_id,
+            title=title,
+            link=link,
+            source=source,
+            published_at=published_at,
+            sentiment=self._sentiment.score(title),
+            symbols=_extract_symbols(title, self._symbols),
+        )
+
+    async def _poll_alpaca_news(self) -> list[NewsItem]:
+        """Fetch recent headlines via Alpaca News REST API (v1beta1/news).
+
+        Uses httpx directly — avoids SDK version drift around the NewsClient
+        class, which changed import paths between alpaca-py minor versions.
+        """
+        try:
+            import httpx  # type: ignore[import-not-found]
+        except ImportError:
+            return []
+
+        symbols_qs = ",".join(self._symbols[:8])
+        url = "https://data.alpaca.markets/v1beta1/news"
+        headers = {
+            "APCA-API-KEY-ID": self._alpaca_key,
+            "APCA-API-SECRET-KEY": self._alpaca_secret,
+        }
+        params = {"symbols": symbols_qs, "limit": "20", "sort": "desc"}
+
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(url, headers=headers, params=params)
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:
+            logger.warning("news.alpaca.fetch_failed", error=str(exc))
+            return []
+
+        items: list[NewsItem] = []
+        for art in data.get("news", []):
+            headline = art.get("headline") or art.get("summary", "")
+            art_url = art.get("url", "") or str(art.get("id", ""))
+            source = art.get("source", "alpaca-news")
+            raw_ts = art.get("created_at", "")
+            try:
+                created: datetime = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            except Exception:
+                created = datetime.now(UTC)
+            syms = tuple(s for s in (art.get("symbols") or []) if s in self._symbols)
+            item_id = hashlib.sha1(art_url.encode()).hexdigest()[:16]
+            if item_id in self._seen:
+                continue
+            self._seen[item_id] = None
+            if len(self._seen) > self._seen_cap:
+                self._seen.popitem(last=False)
+            items.append(NewsItem(
+                id=item_id,
+                title=headline,
+                link=art_url,
+                source=source,
+                published_at=created,
+                sentiment=self._sentiment.score(headline),
+                symbols=syms,
+            ))
+        if items:
+            logger.info("news.alpaca.fetched", count=len(items))
+        return items
 
 
 # ---------------------------------------------------------------------------

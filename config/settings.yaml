@@ -52,6 +52,9 @@ data_feeds:
     - AAPL
     - MSFT
     - SPY
+    - NVDA      # NVIDIA — alta liquidez, alta volatilidad, mean-reversion funciona bien
+    - TTWO      # Take-Two Interactive — GTA VI catalyst play
+    - QQQ       # NASDAQ ETF — buen rango de Bollinger en laterales
   ohlcv_batch_window_ms: 100
 
 risk:
@@ -72,7 +75,7 @@ risk:
 strategies:
   mean_reversion:
     enabled: true
-    symbols: [AAPL, MSFT, SPY]
+    symbols: [AAPL, MSFT, SPY, NVDA, TTWO, QQQ]
     rsi_period: 14
     rsi_oversold: 30
     rsi_overbought: 70

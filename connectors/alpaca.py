@@ -266,6 +266,71 @@ class AlpacaConnector(BrokerConnector):
 
         return await self._guarded_call("get_order_by_client_id", _do)
 
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[Any]:
+        """Return the last ``limit`` 1-minute bars for strategy warm-up.
+
+        Uses Alpaca's historical data API (free IEX feed) so the feature
+        windows are pre-seeded when the market opens Monday morning rather
+        than waiting 20 minutes for Bollinger/RSI to fill.
+        """
+        try:
+            from alpaca.data.historical import StockHistoricalDataClient  # type: ignore[import-not-found]
+            from alpaca.data.requests import StockBarsRequest  # type: ignore[import-not-found]
+            from alpaca.data.timeframe import TimeFrame  # type: ignore[import-not-found]
+            from feeds.aggregator import Bar
+        except Exception as exc:
+            self._log.warning("alpaca.historical_bars_unavailable", error=str(exc))
+            return []
+
+        def _fetch() -> list[Any]:
+            from datetime import timedelta
+
+            data_client = StockHistoricalDataClient(
+                api_key=self._api_key,
+                secret_key=self._api_secret,
+            )
+            # start 7 calendar days back so weekends still return Friday's bars
+            start = datetime.now(UTC) - timedelta(days=7)
+            req = StockBarsRequest(
+                symbol_or_symbols=symbol,
+                timeframe=TimeFrame.Minute,
+                limit=limit,
+                feed="iex",
+                start=start,
+            )
+            bar_set = data_client.get_stock_bars(req)
+            raw_bars = list(bar_set[symbol]) if symbol in bar_set else []
+            result = []
+            for rb in raw_bars:
+                ts = rb.timestamp
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=UTC)
+                result.append(
+                    Bar(
+                        symbol=symbol,
+                        open=Decimal(str(rb.open)),
+                        high=Decimal(str(rb.high)),
+                        low=Decimal(str(rb.low)),
+                        close=Decimal(str(rb.close)),
+                        volume=int(rb.volume or 0),
+                        bucket_start=ts,
+                        bucket_end=ts,
+                    )
+                )
+            return result
+
+        try:
+            bars: list[Any] = await asyncio.to_thread(_fetch)
+            self._log.info(
+                "alpaca.historical_bars_fetched",
+                symbol=symbol,
+                count=len(bars),
+            )
+            return bars
+        except Exception as exc:
+            self._log.warning("alpaca.historical_bars_failed", symbol=symbol, error=str(exc))
+            return []
+
     # ---- Internals ------------------------------------------------------
 
     def _require_client(self) -> Any:
