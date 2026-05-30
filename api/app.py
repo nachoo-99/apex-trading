@@ -49,12 +49,16 @@ class DashboardState:
     learners: MetaLearnerRegistry | None = None
     connector_state: str = "unknown"
     last_retrain: dict[str, dict[str, Any]] = field(default_factory=dict)
+    catalyst_reports: dict[str, Any] = field(default_factory=dict)
 
     def record_signal(self, signal: Signal) -> None:
         self.recent_signals.append(signal)
 
     def record_order(self, order: Order) -> None:
         self.recent_orders.append(order)
+
+    def record_catalyst_report(self, report: Any) -> None:
+        self.catalyst_reports[report.symbol] = report
 
     def update_account(self, snapshot: AccountSnapshot | None) -> None:
         self.account = snapshot
@@ -261,6 +265,22 @@ def build_app(
             )
         return PlainTextResponse(generate_latest().decode("utf-8"), media_type=CONTENT_TYPE_LATEST)
 
+    @app.get("/catalyst", dependencies=auth_dep)
+    async def catalyst_all() -> list[dict[str, Any]]:
+        reports = list(state.catalyst_reports.values())
+        reports.sort(key=lambda r: r.analysis.catalyst_score, reverse=True)
+        return [r.as_dict() for r in reports]
+
+    @app.get("/catalyst/{symbol}", dependencies=auth_dep)
+    async def catalyst_symbol(symbol: str) -> Any:
+        report = state.catalyst_reports.get(symbol.upper())
+        if report is None:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail=f"no catalyst report for {symbol.upper()} yet",
+            )
+        return JSONResponse(report.as_dict())
+
     @app.post("/breaker/reset", dependencies=auth_dep)
     async def breaker_reset(request: Request) -> JSONResponse:
         """Manually re-arm the risk circuit breaker.
@@ -328,6 +348,8 @@ def build_app(
                     "/orders",
                     "/signals",
                     "/news",
+                    "/catalyst",
+                    "/catalyst/{symbol}",
                     "/metrics",
                     "/ws",
                     "POST /breaker/reset",

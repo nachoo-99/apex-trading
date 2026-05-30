@@ -205,7 +205,117 @@ class CatalystEngine:
                 suggested_action="no_trade",
                 reason="no_actionable_source",
             )
-        return await self._analyst.analyze(symbol=symbol, context=context)
+        try:
+            return await self._analyst.analyze(symbol=symbol, context=context)
+        except RuntimeError as exc:
+            if "OPENAI_API_KEY missing" in str(exc):
+                logger.info("catalyst.fmp_fallback", symbol=symbol)
+                return self._fmp_rule_based_analysis(symbol=symbol, context=context)
+            raise
+
+    def _fmp_rule_based_analysis(
+        self,
+        *,
+        symbol: str,
+        context: dict[str, object],
+    ) -> AIAnalystResult:
+        """Score a symbol using FMP data only (no OpenAI).
+
+        Derived from: price momentum, premarket gap, sector momentum,
+        earnings surprise, and news volume. Capped at [0, 100].
+        """
+        from decimal import Decimal, InvalidOperation
+
+        score = 50
+        reasons: list[str] = []
+        flags: list[str] = []
+
+        mc = context.get("market_context") or {}
+        if isinstance(mc, dict):
+            change_pct = _to_decimal(mc.get("change_pct"))
+            if change_pct is not None:
+                if change_pct >= Decimal("2"):
+                    score += 15
+                    reasons.append(f"price up {change_pct:.2f}% today")
+                elif change_pct <= Decimal("-2"):
+                    score -= 15
+                    reasons.append(f"price down {change_pct:.2f}% today")
+                elif change_pct > Decimal("0"):
+                    score += 5
+                else:
+                    score -= 5
+
+            gap = _to_decimal(mc.get("premarket_gap_pct"))
+            if gap is not None:
+                if gap >= Decimal("1"):
+                    score += 10
+                    reasons.append(f"premarket gap +{gap:.2f}%")
+                elif gap <= Decimal("-1"):
+                    score -= 10
+                    reasons.append(f"premarket gap {gap:.2f}%")
+
+            sector_mom = str(mc.get("sector_momentum") or "unknown")
+            if sector_mom == "bullish":
+                score += 10
+                reasons.append(f"sector {mc.get('sector_reference_symbol', '')} bullish")
+            elif sector_mom == "bearish":
+                score -= 10
+                flags.append(f"sector {mc.get('sector_reference_symbol', '')} bearish")
+
+        fundamentals = context.get("fundamentals") or {}
+        if isinstance(fundamentals, dict):
+            surprise = _to_decimal(fundamentals.get("earnings_surprise"))
+            if surprise is not None:
+                if surprise > Decimal("0"):
+                    score += 20
+                    reasons.append(f"positive earnings surprise {surprise:.4f}")
+                elif surprise < Decimal("0"):
+                    score -= 20
+                    flags.append(f"negative earnings surprise {surprise:.4f}")
+
+        news_count = len(context.get("news") or [])
+        if news_count >= 5:
+            score += 5
+            reasons.append(f"{news_count} recent news items")
+
+        score = max(0, min(100, score))
+
+        if score >= 60:
+            bias = "bullish"
+        elif score <= 40:
+            bias = "bearish"
+        else:
+            bias = "neutral"
+
+        if not reasons:
+            reasons.append("no strong catalyst signals from FMP data")
+
+        min_score = self._settings.ai_research.min_catalyst_score
+        min_conf = float(self._settings.ai_research.min_confidence)
+        confidence = 0.45
+        suggested = "watch" if score >= min_score and confidence >= min_conf else "no_trade"
+
+        return AIAnalystResult(
+            symbol=symbol,
+            catalyst_score=score,
+            bias=bias,
+            confidence=confidence,
+            expected_volatility="medium",
+            key_reasons=tuple(reasons),
+            risk_flags=tuple(flags) if flags else ("fmp_only_no_openai",),
+            suggested_action=suggested,
+            reason="rule-based scoring from FMP data (no OpenAI key configured)",
+        )
+
+
+def _to_decimal(value: object):
+    from decimal import Decimal, InvalidOperation
+    if value is None or value == "" or value == "unknown":
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _find_event(events: tuple[EarningsEvent, ...], symbol: str) -> EarningsEvent | None:

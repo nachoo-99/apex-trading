@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ai_research.catalyst_engine import CatalystEngine
 from api import DashboardState, run_dashboard
 from api.app import WebSocketHub
 from config import Settings, get_settings
@@ -376,6 +377,22 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
             auth_token=dashboard_token,
         )
 
+    # -- Catalyst research (FMP + optional OpenAI) ------------------------
+    catalyst_task: asyncio.Task[None] | None = None
+    if settings.ai_research.enabled and settings.ai_research.fmp_api_key.get_secret_value():
+        catalyst_engine = CatalystEngine(settings)
+        catalyst_task = asyncio.create_task(
+            _run_catalyst_loop(
+                catalyst_engine,
+                settings.data_feeds.symbols,
+                dash_state,
+            ),
+            name="catalyst.loop",
+        )
+        logger.info("catalyst.started", symbols=settings.data_feeds.symbols)
+    else:
+        logger.info("catalyst.disabled", reason="AI_RESEARCH_ENABLED=false or FMP_API_KEY missing")
+
     # -- Bar pump: bus → execution engine ---------------------------------
     bar_task: asyncio.Task[None] | None = None
     if bus is not None:
@@ -410,7 +427,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         pass
     finally:
         logger.info("apex.shutting_down")
-        for task in (bar_task, snapshot_task, feed_task):
+        for task in (bar_task, snapshot_task, feed_task, catalyst_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -552,6 +569,40 @@ def _payload_to_bar(payload: Any) -> Bar:
         bucket_start=datetime.fromisoformat(payload["bucket_start"]),
         bucket_end=datetime.fromisoformat(payload["bucket_end"]),
     )
+
+
+# ---------------------------------------------------------------------------
+# Catalyst research loop
+# ---------------------------------------------------------------------------
+
+
+async def _run_catalyst_loop(
+    engine: CatalystEngine,
+    symbols: list[str],
+    dash_state: DashboardState,
+    interval_seconds: int = 1800,
+) -> None:
+    """Scan FMP fundamentals + market context every 30 min and update dash state."""
+    while True:
+        for symbol in symbols:
+            try:
+                report = await engine.scan_symbol(symbol)
+                dash_state.record_catalyst_report(report)
+                logger.info(
+                    "catalyst.report",
+                    symbol=symbol,
+                    score=report.analysis.catalyst_score,
+                    bias=report.analysis.bias,
+                    action=report.analysis.suggested_action,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("catalyst.scan_failed", symbol=symbol, error=str(exc))
+        try:
+            await asyncio.sleep(interval_seconds)
+        except asyncio.CancelledError:
+            raise
 
 
 # ---------------------------------------------------------------------------
