@@ -291,7 +291,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         metrics.circuit_breaker.labels(layer="risk").set(2)
         if settings.notifications.alerts.on_circuit_breaker:
             notifier.fire_and_forget(
-                f"APEX circuit breaker TRIPPED: {event.reason} — {event.detail or ''}",
+                f"APEX circuit breaker TRIPPED: {event.reason} — {event.message}",
                 critical=True,
             )
 

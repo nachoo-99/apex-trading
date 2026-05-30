@@ -261,6 +261,28 @@ def build_app(
             )
         return PlainTextResponse(generate_latest().decode("utf-8"), media_type=CONTENT_TYPE_LATEST)
 
+    @app.post("/breaker/reset", dependencies=auth_dep)
+    async def breaker_reset(request: Request) -> JSONResponse:
+        """Manually re-arm the risk circuit breaker.
+
+        Requires ``{"operator": "<name>"}`` in the JSON body.  The caller's
+        identifier is written to the audit log so every manual reset is
+        traceable.
+        """
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        operator = (body.get("operator") or "api").strip()[:64] or "api"
+        cb: Any = request.app.state.apex.circuit_breaker
+        if cb is None:
+            return JSONResponse(
+                {"detail": "circuit breaker not initialised"},
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        await cb.reset(operator=operator)
+        return JSONResponse({"status": "armed", "reset_by": operator})
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         expected = app.state.auth_token
@@ -301,6 +323,7 @@ def build_app(
                     "/news",
                     "/metrics",
                     "/ws",
+                    "POST /breaker/reset",
                 ],
             }
         )
