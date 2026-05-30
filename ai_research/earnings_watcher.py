@@ -67,11 +67,7 @@ class EarningsWatcher:
         api_key = self._settings.ai_research.fmp_api_key.get_secret_value()
         if not api_key:
             raise ResearchHTTPError("FMP_API_KEY missing")
-        params = {
-            "from": start_date.isoformat(),
-            "to": end_date.isoformat(),
-            "apikey": api_key,
-        }
+        params: dict[str, str] = {"apikey": api_key}
         if symbol:
             params["symbol"] = symbol.upper()
         payload = await self._http.get_json(

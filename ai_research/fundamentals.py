@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, timedelta
+from datetime import UTC
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -41,16 +41,19 @@ class FundamentalsWatcher:
                 evidences=earnings_event.evidences,
             )
 
-        history = await self._http.get_json(
-            f"https://financialmodelingprep.com/api/v3/earnings-surprises/{symbol.upper()}",
-            params={"apikey": api_key},
-        )
+        try:
+            history = await self._http.get_json(
+                "https://financialmodelingprep.com/stable/earnings-surprises",
+                params={"symbol": symbol.upper(), "apikey": api_key},
+            )
+        except ResearchHTTPError:
+            history = []
         if isinstance(history, list) and history:
             latest = history[0]
             return FundamentalSnapshot(
                 symbol=symbol.upper(),
-                eps_estimate=_decimal_or_none(latest.get("estimatedEarning")),
-                eps_actual=_decimal_or_none(latest.get("actualEarningResult")),
+                eps_estimate=_decimal_or_none(latest.get("estimatedEarning") or latest.get("epsEstimated")),
+                eps_actual=_decimal_or_none(latest.get("actualEarningResult") or latest.get("eps")),
                 revenue_estimate=None,
                 revenue_actual=None,
                 earnings_surprise=_decimal_or_none(latest.get("earningsSurprise")),
@@ -59,7 +62,7 @@ class FundamentalsWatcher:
                     SourceEvidence(
                         label="FMP earnings surprise",
                         source_type=SourceType.SECONDARY,
-                        source_url=f"https://financialmodelingprep.com/api/v3/earnings-surprises/{symbol.upper()}",
+                        source_url=f"https://financialmodelingprep.com/stable/earnings-surprises?symbol={symbol.upper()}",
                         verified=False,
                         verification_method="provider_surprise_history",
                         timestamp=_utcnow(),
@@ -69,12 +72,7 @@ class FundamentalsWatcher:
 
         calendar = await self._http.get_json(
             "https://financialmodelingprep.com/stable/earnings-calendar",
-            params={
-                "symbol": symbol.upper(),
-                "from": (date.today() - timedelta(days=90)).isoformat(),
-                "to": (date.today() + timedelta(days=30)).isoformat(),
-                "apikey": api_key,
-            },
+            params={"symbol": symbol.upper(), "apikey": api_key},
         )
         if not isinstance(calendar, list) or not calendar:
             return None

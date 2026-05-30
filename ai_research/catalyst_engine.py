@@ -84,11 +84,18 @@ class CatalystEngine:
             symbol,
             earnings_event=earnings_event,
         )
-        news, market_context, fundamentals = await asyncio.gather(
+        results = await asyncio.gather(
             news_task,
             market_task,
             fundamentals_task,
+            return_exceptions=True,
         )
+        news = results[0] if not isinstance(results[0], BaseException) else ()
+        market_context = results[1] if not isinstance(results[1], BaseException) else None
+        fundamentals = results[2] if not isinstance(results[2], BaseException) else None
+        for i, label in enumerate(("news", "market_context", "fundamentals")):
+            if isinstance(results[i], BaseException):
+                logger.warning("catalyst.component_failed", symbol=symbol, component=label, error=str(results[i]))
         sources = _collect_sources(
             earnings_event=earnings_event,
             news=news,
