@@ -89,11 +89,15 @@ cash and the fallback fill price are configurable via `DRY_RUN_CASH`
    file, resync on recovery.
 6. Kill switch. `KILL_SWITCH=1` (env or API) halts the main loop cleanly.
 
-## Roadmap
+## Estado actual
 
-| Phase | Scope |
-| ----- | ----- |
-| 1 (this) | Skeleton + Alpaca paper + risk + CB + DB + orchestrator + tests |
-| 2 | Data ingestion, strategies (mean reversion first), execution engine, Prometheus metrics |
-| 3 | Learning loop (feature engineer, trainer, drift detector, regime detector), FastAPI dashboard + WebSocket, periodic reconciler |
-| 4 | Binance connector, momentum strategy, Telegram notifications, live Grafana dashboards, drift detector wired to auto-rollback |
+Sistema completo y operativo en paper trading. Ver `ROADMAP.md` para el plan semana a semana hacia live trading.
+
+| Modulo | Estado |
+|---|---|
+| Estrategias (mean reversion + momentum) | Activas, 6 simbolos |
+| AI Research con FMP | Activo, scan cada 30 min |
+| Meta-learner | Neutral hasta 500 trades cerrados |
+| Docker stack completo | 5 containers, healthchecks |
+| Deploy Oracle Cloud Free | Documentado en `DEPLOY_ORACLE.md` |
+| Tests | 98/98 pasando |

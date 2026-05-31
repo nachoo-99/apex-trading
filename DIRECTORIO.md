@@ -1,7 +1,7 @@
 # APEX TRADING — Directorio del proyecto
 
-**Ubicación:** `C:\Users\Enzo Defranco\Desktop\apex-trading\`
-**Totales:** 66 archivos · ~8.900 líneas de Python · ~10.400 líneas totales (incluye YAML/SQL/MD)
+**Ubicación:** `D:\bot\apex-trading\`
+**Totales:** 70 archivos · ~9.500 líneas de Python · ~12.000 líneas totales (incluye YAML/SQL/MD)
 
 ---
 
@@ -93,18 +93,23 @@ apex-trading/
 │                                          /metrics /ws (WebSocket broadcast) + DashboardState + WebSocketHub
 │
 ├── scripts/
-│   └── boot_sim.py                        Smoke test offline (stub del connector, valida boot banner)
+│   ├── boot_sim.py                        Smoke test offline (stub del connector, valida boot banner)
+│   ├── test_fmp.py                        Prueba del modulo AI Research con FMP (sin Docker)
+│   ├── check_alpaca_account.py            Verifica cuenta y keys de Alpaca Paper
+│   └── manual_paper_buy.py               Compra manual en Alpaca Paper para pruebas
 │
-├── tests/                                 81 tests unit/integration
+├── tests/                                 98 tests unit/integration
 │   ├── __init__.py
-│   ├── test_models.py                     26 tests: Signal/Order/Fill/Position/Trade, P&L, cierres
-│   ├── test_risk_engine.py                14 tests: las 6 reglas + cooldown + record_trade_result
-│   ├── test_circuit_breaker.py            11 tests: ARMED↔TRIPPED, listeners, reset operador
-│   ├── test_aggregator.py                 6 tests: bucket boundaries, late quotes, multi-symbol
-│   ├── test_streaming_codec.py            5 tests: Envelope round-trip, Decimal, unknown kind
-│   ├── test_strategies.py                 5 tests: Momentum crossover, MR band touch, confidence
-│   ├── test_execution_engine.py           4 tests: approved, dry-run, breaker tripped, UUID unicidad
-│   └── test_learning.py                   10 tests: regime detector, meta-learner, news sentiment
+│   ├── test_models.py                     Signal/Order/Fill/Position/Trade, P&L, cierres
+│   ├── test_risk_engine.py                Las 6 reglas + cooldown + record_trade_result
+│   ├── test_circuit_breaker.py            ARMED/TRIPPED, listeners, reset operador
+│   ├── test_aggregator.py                 Bucket boundaries, late quotes, multi-symbol
+│   ├── test_streaming_codec.py            Envelope round-trip, Decimal, unknown kind
+│   ├── test_strategies.py                 Momentum crossover, MR band touch, confidence
+│   ├── test_execution_engine.py           Approved, dry-run, breaker tripped, UUID unicidad
+│   ├── test_ai_research.py               CatalystEngine, source policy, FMP fallback
+│   ├── test_dry_run_connector.py         DryRunConnector fills, orders, positions
+│   └── test_learning.py                   Regime detector, meta-learner, news sentiment
 │
 └── infra/                                 Infraestructura declarativa
     ├── prometheus/
@@ -135,7 +140,7 @@ apex-trading/
 | **Orquestación**  | `main.py`, `scripts/`                             | Armado + smoke tests                               |
 | **Calidad**       | `tests/` (81 tests)                               | Unidad + integración                               |
 | **Deploy**        | `Dockerfile`, `docker-compose.yml`, `infra/`      | Empaquetado + VM setup + 24/7 en Oracle Free       |
-| **Docs**          | `README.md`, `RESUMEN.md`, `DEPLOY_ORACLE.md`     | Quickstart, visión, guía de cloud                  |
+| **Docs**          | `README.md`, `RESUMEN.md`, `DEPLOY_ORACLE.md`, `ROADMAP.md` | Quickstart, arquitectura, cloud, plan operacional |
 
 ---
 
@@ -153,7 +158,7 @@ apex-trading/
 
 ## Estado
 
-- **81/81 tests** pasan.
+- **98/98 tests** pasan.
 - **Boot banner** sale palabra por palabra en `scripts/boot_sim.py`.
 - **Todas las dependencias opcionales degradan graceful** (Redis, Postgres, sklearn, prometheus_client, feedparser, VADER, aiohttp, FastAPI, uvicorn).
 - **Listo para desplegar** en Oracle Always Free siguiendo `DEPLOY_ORACLE.md` — costo USD 0/mes indefinido mientras te mantengas en paper trading con Alpaca.
