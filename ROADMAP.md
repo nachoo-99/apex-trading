@@ -1,6 +1,6 @@
 # APEX TRADING — Roadmap operacional
 
-**Actualizado:** 2026-05-31  
+**Actualizado:** 2026-05-31 (domingo 1:20 AM)
 **Estado actual:** paper trading listo, stack Docker verificado, dos estrategias activas
 
 ---
@@ -19,11 +19,11 @@
 
 ---
 
-## Semana 1 — 2 junio al 6 junio (primera semana de trading real)
+## Semana 1 — 1 junio al 5 junio (primera semana de trading real)
 
 **Objetivo: observar, no tocar. Conseguir los primeros datos reales.**
 
-### Lunes 2 junio — arranque
+### Lunes 1 junio — arranque
 
 ```powershell
 cd D:\bot\apex-trading
@@ -56,7 +56,7 @@ Anotar en un lugar:
 - Cuantas ordenes se ejecutaron
 - Circuit breaker: tripo o no?
 
-### Fin de semana 6-7 junio — primera revision
+### Fin de semana 5-6 junio — primera revision
 
 Preguntas a responder con los datos reales:
 1. ¿Cual estrategia genero mas señales?
@@ -66,11 +66,11 @@ Preguntas a responder con los datos reales:
 
 ---
 
-## Semana 2 — 9 junio al 13 junio (deploy a la nube)
+## Semana 2 — 8 junio al 12 junio (deploy a la nube)
 
 **Objetivo: bot corriendo 24/7 en Oracle Cloud, PC local apagada.**
 
-### Lunes-Martes: crear cuenta Oracle Cloud
+### Lunes 8 junio - Martes 9: crear cuenta Oracle Cloud
 
 1. Ir a `cloud.oracle.com` → crear cuenta gratuita
    - Piden tarjeta de credito como verificacion, NO cobra
@@ -84,7 +84,7 @@ Preguntas a responder con los datos reales:
    - SSH key: tu clave publica
 3. Seguir `DEPLOY_ORACLE.md` paso a paso
 
-### Miercoles: configurar y levantar
+### Miercoles 10: configurar y levantar
 
 ```bash
 ssh ubuntu@<PUBLIC_IP>
@@ -94,7 +94,7 @@ sudo systemctl enable --now apex-trading
 docker compose ps       # verificar 5 containers healthy
 ```
 
-### Jueves-Viernes: verificar que la VM corre sola
+### Jueves 11 - Viernes 12: verificar que la VM corre sola
 
 - Apagar la PC local
 - Confirmar desde el celular que Grafana responde: `http://<PUBLIC_IP>:3000`
@@ -112,7 +112,7 @@ docker logs apex-trader | grep "Reconciler" # posiciones sincronizadas
 
 ---
 
-## Semana 3 — 16 junio al 20 junio (primera evaluacion y primer escalado)
+## Semana 3 — 15 junio al 19 junio (primera evaluacion y primer escalado)
 
 **Objetivo: evaluar con datos reales y decidir si escalar posiciones.**
 
@@ -152,7 +152,7 @@ Esto sube la exposicion maxima de **$15,000 (15%)** a **$28,000 (28%)**.
 
 ---
 
-## Semana 4 — 23 junio al 27 junio (ajuste fino)
+## Semana 4 — 22 junio al 26 junio (ajuste fino)
 
 **Objetivo: primera decision informada sobre el sistema.**
 
