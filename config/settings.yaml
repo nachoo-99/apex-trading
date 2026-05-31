@@ -82,9 +82,11 @@ strategies:
     bb_period: 20
     bb_std: 2.0
   momentum:
-    enabled: false
+    enabled: true
+    symbols: [AAPL, MSFT, NVDA, SPY]   # excluye TTWO y QQQ — baja liquidez en 1-min
     ema_fast: 12
     ema_slow: 26
+    min_adx: 25          # filtro de tendencia más estricto que el default 20
   sentiment_strategy:
     enabled: false
     min_sentiment_score: 0.3
