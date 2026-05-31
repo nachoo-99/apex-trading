@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-
-import pytest
 
 from feeds.aggregator import Bar
 from models import MarketRegime, SignalAction
@@ -33,7 +31,7 @@ def _bar(sym: str, close: float, *, t: datetime, high: float | None = None, low:
 
 
 def _run_synthetic(strategy, closes, symbol="AAPL", regime=MarketRegime.UNKNOWN):
-    t0 = datetime(2026, 4, 22, 9, 30, tzinfo=timezone.utc)
+    t0 = datetime(2026, 4, 22, 9, 30, tzinfo=UTC)
     emitted = []
     for i, c in enumerate(closes):
         bar = _bar(symbol, c, t=t0 + timedelta(minutes=i))
@@ -79,7 +77,6 @@ def test_mean_reversion_enters_long_at_lower_band() -> None:
     closes = [base + math.sin(i / 3) * 2.0 for i in range(40)]
     closes += [base - 8.0] * 2  # dip past lower band
     signals = _run_synthetic(strat, closes, symbol="MSFT")
-    entries = [s for s in signals if s.action == SignalAction.ENTER_LONG]
     # Either it entered (band broken) or it emitted nothing if RSI didn't dip
     # enough. Both are acceptable; just assert no short entries fired in a
     # scenario explicitly built for a long bias.
@@ -106,7 +103,7 @@ def test_mean_reversion_confidence_boosted_in_ranging() -> None:
 
 def test_feature_window_surfaces_ema_after_warmup() -> None:
     fw = FeatureWindow(ema_fast_period=5, ema_slow_period=10)
-    t0 = datetime(2026, 4, 22, 9, 30, tzinfo=timezone.utc)
+    t0 = datetime(2026, 4, 22, 9, 30, tzinfo=UTC)
     values = None
     for i in range(12):
         bar = _bar("AAPL", 100.0 + i, t=t0 + timedelta(minutes=i))

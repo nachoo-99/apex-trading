@@ -23,10 +23,10 @@ signal pipeline until an operator investigates.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Callable
 
 import structlog
 
@@ -124,7 +124,7 @@ class RiskCircuitBreaker:
             event = RiskTripEvent(
                 reason=reason,
                 message=message,
-                tripped_at=datetime.now(tz=timezone.utc),
+                tripped_at=datetime.now(tz=UTC),
                 details=details or {},
             )
             # Idempotent: latching a TRIPPED breaker is a no-op but we still
@@ -154,7 +154,7 @@ class RiskCircuitBreaker:
         event = RiskTripEvent(
             reason=reason,
             message=message,
-            tripped_at=datetime.now(tz=timezone.utc),
+            tripped_at=datetime.now(tz=UTC),
             details=details or {},
         )
         self._state = RiskCircuitState.TRIPPED
@@ -195,7 +195,7 @@ class RiskCircuitBreaker:
         for listener in self._listeners:
             try:
                 listener(event)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "risk_circuit.listener_failed",
                     error=str(exc),

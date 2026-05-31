@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from config import Settings
-
 from ai_research._http import JSONHTTPClient
 from ai_research.models import AIAnalystResult
+
+if TYPE_CHECKING:
+    from config import Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -111,7 +112,7 @@ class AIAnalyst:
                 suggested_action=str(parsed["suggested_action"]),
                 reason=None if parsed.get("reason") is None else str(parsed["reason"]),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ai.analysis.failed", symbol=symbol.upper(), error=str(exc))
             raise
         logger.info(

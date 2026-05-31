@@ -6,11 +6,9 @@ engine is deterministic and synchronous — no asyncio here.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
-
-import pytest
 
 from config.settings import (
     RiskCircuitBreakerConfig,
@@ -29,21 +27,20 @@ from models import (
 from risk.circuit_breaker import RiskCircuitBreaker, RiskTripReason
 from risk.engine import RiskEngine
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
 
 def _rules(**overrides) -> RiskRules:  # type: ignore[no-untyped-def]
-    kwargs = dict(
-        max_position_size_pct=Decimal("0.05"),
-        max_total_exposure_pct=Decimal("0.70"),
-        max_drawdown_pct=Decimal("0.20"),
-        max_open_positions=3,
-        max_consecutive_losses=4,
-        cooldown_after_loss_minutes=15,
-    )
+    kwargs = {
+        "max_position_size_pct": Decimal("0.05"),
+        "max_total_exposure_pct": Decimal("0.70"),
+        "max_drawdown_pct": Decimal("0.20"),
+        "max_open_positions": 3,
+        "max_consecutive_losses": 4,
+        "cooldown_after_loss_minutes": 15,
+    }
     kwargs.update(overrides)
     return RiskRules(**kwargs)
 
@@ -78,7 +75,7 @@ def _position(symbol: str, qty: str, price: str = "100") -> Position:
         average_entry_price=Decimal("100"),
         current_price=Decimal(price),
         unrealized_pnl=Decimal("0"),
-        opened_at=datetime.now(tz=timezone.utc),
+        opened_at=datetime.now(tz=UTC),
     )
 
 
@@ -100,7 +97,7 @@ def _signal(
 def _closed_trade(*, symbol: str, pnl: str) -> Trade:
     entry_order = uuid4()
     exit_order = uuid4()
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     return Trade(
         strategy_id="s1",
         symbol=symbol,

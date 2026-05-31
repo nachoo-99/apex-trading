@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from config import AppConfig
-
+if TYPE_CHECKING:
+    from config import AppConfig
 
 # ---------------------------------------------------------------------------
 # Public configuration entry point
@@ -91,7 +91,7 @@ class BootLogger:
 
     @classmethod
     def risk_initialized(cls, *, max_dd_pct: float, max_positions: int) -> None:
-        dd = int(round(max_dd_pct * 100))
+        dd = round(max_dd_pct * 100)
         cls._emit(f"Risk engine initialized: max_dd={dd}%, max_pos={max_positions}")
         cls._log.info(
             "boot.risk_initialized",

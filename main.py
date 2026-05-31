@@ -24,11 +24,11 @@ import asyncio
 import contextlib
 import os
 import signal
-from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ai_research.catalyst_engine import CatalystEngine
 from api import DashboardState, run_dashboard
 from api.app import WebSocketHub
 from config import Settings, get_settings
@@ -45,6 +45,9 @@ from risk.circuit_breaker import RiskTripReason, get_circuit_breaker
 from strategies import build_enabled_strategies
 from streaming import RedisBus, build_bus
 from streaming.bus import BusError
+
+if TYPE_CHECKING:
+    from types import FrameType
 
 logger = structlog.get_logger("apex.main")
 
@@ -128,7 +131,7 @@ async def _maybe_build_repo(settings: Settings) -> Any | None:
         import asyncpg  # type: ignore[import-not-found]
 
         from db.repository import Repository
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("repo.unavailable", error=str(exc))
         return None
     cfg = settings.postgres
@@ -143,7 +146,7 @@ async def _maybe_build_repo(settings: Settings) -> Any | None:
             max_size=cfg.pool_max,
             command_timeout=cfg.statement_timeout_ms / 1000,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("repo.connect_failed", error=str(exc))
         return None
     logger.info("repo.connected", db=cfg.db, host=cfg.host)
@@ -171,7 +174,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         return 2
 
     # -- Broker connect ----------------------------------------------------
-    connector: BrokerConnector = build_connector(settings)
+    connector: BrokerConnector = build_connector(settings, mode=args.mode)
     try:
         await connector.connect()
     except ConnectorError as exc:
@@ -262,8 +265,24 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         healed = await exec_engine.resync_orders_on_startup()
         if healed:
             logger.warning("apex.orders_resynced", healed=healed)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("apex.orders_resync_failed", error=str(exc))
+
+    # -- Strategy warm-up: seed feature windows with historical bars ------
+    # Without this, Bollinger/RSI need 20+ live bars before any signal fires
+    # (≈20 min after open). Seeding from the last trading day lets the strategy
+    # start evaluating signals on the very first bar Monday morning.
+    warmup_symbols = list({s for strat in strategies for s in strat.symbols})
+    for sym in warmup_symbols:
+        try:
+            hist_bars = await connector.get_historical_bars(sym, limit=80)
+            if hist_bars:
+                for strat in strategies:
+                    if sym in strat.symbols:
+                        strat.features.seed(sym, hist_bars)
+                logger.info("apex.warmup_seeded", symbol=sym, bars=len(hist_bars))
+        except Exception as exc:
+            logger.warning("apex.warmup_failed", symbol=sym, error=str(exc))
 
     # -- Dashboard state (needs execution + learning + news handles) ------
     dash_state = DashboardState(
@@ -278,6 +297,8 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     news_feed = NewsFeed(
         producer=producers["news"],
         symbols=settings.data_feeds.symbols,
+        alpaca_api_key=settings.alpaca_api_key.get_secret_value(),
+        alpaca_api_secret=settings.alpaca_api_secret.get_secret_value(),
     )
     dash_state.news_feed = news_feed
     await news_feed.start()
@@ -289,7 +310,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         metrics.circuit_breaker.labels(layer="risk").set(2)
         if settings.notifications.alerts.on_circuit_breaker:
             notifier.fire_and_forget(
-                f"APEX circuit breaker TRIPPED: {event.reason} — {event.detail or ''}",
+                f"APEX circuit breaker TRIPPED: {event.reason} — {event.message}",
                 critical=True,
             )
 
@@ -336,6 +357,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
 
     # -- Metrics HTTP ------------------------------------------------------
     start_http_server(settings.monitoring.prometheus_port)
+    metrics.initialize_labels([s.context.strategy_id for s in strategies])
 
     # -- Dashboard ---------------------------------------------------------
     dashboard: tuple[Any, asyncio.Task[Any]] | None = None
@@ -347,13 +369,34 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         dashboard_token = env_token or configured_token
         env_host = os.environ.get("APEX_DASHBOARD_HOST", "").strip()
         dashboard_host = env_host or settings.monitoring.dashboard_host
-        dashboard = await run_dashboard(
-            dash_state,
-            host=dashboard_host,
-            port=settings.monitoring.dashboard_port,
-            hub=hub,
-            auth_token=dashboard_token,
+        try:
+            dashboard = await run_dashboard(
+                dash_state,
+                host=dashboard_host,
+                port=settings.monitoring.dashboard_port,
+                hub=hub,
+                auth_token=dashboard_token,
+            )
+        except RuntimeError as exc:
+            logger.error("api.start_failed", error=str(exc))
+            print(f"[ERROR] Dashboard: {exc}", flush=True)
+            return 3
+
+    # -- Catalyst research (FMP + optional OpenAI) ------------------------
+    catalyst_task: asyncio.Task[None] | None = None
+    if settings.ai_research.enabled and settings.ai_research.fmp_api_key.get_secret_value():
+        catalyst_engine = CatalystEngine(settings)
+        catalyst_task = asyncio.create_task(
+            _run_catalyst_loop(
+                catalyst_engine,
+                settings.data_feeds.symbols,
+                dash_state,
+            ),
+            name="catalyst.loop",
         )
+        logger.info("catalyst.started", symbols=settings.data_feeds.symbols)
+    else:
+        logger.info("catalyst.disabled", reason="AI_RESEARCH_ENABLED=false or FMP_API_KEY missing")
 
     # -- Bar pump: bus → execution engine ---------------------------------
     bar_task: asyncio.Task[None] | None = None
@@ -389,7 +432,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         pass
     finally:
         logger.info("apex.shutting_down")
-        for task in (bar_task, snapshot_task, feed_task):
+        for task in (bar_task, snapshot_task, feed_task, catalyst_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -440,7 +483,7 @@ async def _drain_bars_into_execution(
         try:
             payload = envelope.payload if hasattr(envelope, "payload") else envelope
             bar = _payload_to_bar(payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("exec.bar_pump.decode_failed", error=str(exc))
             return
         results = await exec_engine.on_bar(bar)
@@ -478,7 +521,7 @@ async def _drain_bars_into_execution(
         await consumer.run(handler)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("exec.bar_pump.crashed", error=str(exc))
 
 
@@ -501,7 +544,7 @@ async def _refresh_account(
             )
         except ConnectorError as exc:
             logger.warning("account.refresh_failed", error=str(exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("account.refresh_crashed", error=str(exc))
         await asyncio.sleep(30)
 
@@ -531,6 +574,40 @@ def _payload_to_bar(payload: Any) -> Bar:
         bucket_start=datetime.fromisoformat(payload["bucket_start"]),
         bucket_end=datetime.fromisoformat(payload["bucket_end"]),
     )
+
+
+# ---------------------------------------------------------------------------
+# Catalyst research loop
+# ---------------------------------------------------------------------------
+
+
+async def _run_catalyst_loop(
+    engine: CatalystEngine,
+    symbols: list[str],
+    dash_state: DashboardState,
+    interval_seconds: int = 1800,
+) -> None:
+    """Scan FMP fundamentals + market context every 30 min and update dash state."""
+    while True:
+        for symbol in symbols:
+            try:
+                report = await engine.scan_symbol(symbol)
+                dash_state.record_catalyst_report(report)
+                logger.info(
+                    "catalyst.report",
+                    symbol=symbol,
+                    score=report.analysis.catalyst_score,
+                    bias=report.analysis.bias,
+                    action=report.analysis.suggested_action,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("catalyst.scan_failed", symbol=symbol, error=str(exc))
+        try:
+            await asyncio.sleep(interval_seconds)
+        except asyncio.CancelledError:
+            raise
 
 
 # ---------------------------------------------------------------------------

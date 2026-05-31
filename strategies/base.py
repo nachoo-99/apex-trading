@@ -17,14 +17,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from config.settings import StrategyConfig
-from feeds.aggregator import Bar
 from models import MarketRegime, Side, Signal
 from strategies.features import FeatureWindow
+
+if TYPE_CHECKING:
+    from feeds.aggregator import Bar
 
 logger = structlog.get_logger(__name__)
 

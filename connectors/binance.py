@@ -13,11 +13,15 @@ current recommendation for a single transport covering spot and futures.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
-from uuid import UUID
+from typing import TYPE_CHECKING
 
 from connectors.base import BrokerConnector, ConnectorError
-from models import AccountSnapshot, Order, Position, Quote
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+    from uuid import UUID
+
+    from models import AccountSnapshot, Order, Position, Quote
 
 
 class BinanceConnector(BrokerConnector):

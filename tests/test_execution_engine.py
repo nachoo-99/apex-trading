@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -20,7 +19,6 @@ from config.settings import (
 from execution import ExecutionEngine
 from models import (
     AccountSnapshot,
-    MarketRegime,
     Order,
     OrderStatus,
     Signal,
@@ -28,7 +26,6 @@ from models import (
 )
 from risk.circuit_breaker import RiskCircuitBreaker, RiskTripReason
 from risk.engine import RiskEngine
-
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -48,7 +45,7 @@ class StubConnector:
             buying_power=self.equity * 2,
             portfolio_value=Decimal("0"),
             high_water_mark=self.equity,
-            as_of=datetime.now(tz=timezone.utc),
+            as_of=datetime.now(tz=UTC),
         )
 
     async def get_positions(self) -> list[Any]:
@@ -60,7 +57,7 @@ class StubConnector:
             update={
                 "broker_order_id": "B-" + str(uuid4())[:8],
                 "status": OrderStatus.SUBMITTED,
-                "submitted_at": datetime.now(tz=timezone.utc),
+                "submitted_at": datetime.now(tz=UTC),
             }
         )
 

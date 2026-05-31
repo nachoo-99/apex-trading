@@ -17,11 +17,14 @@ and *penalise* it in trending ones.
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
-from feeds.aggregator import Bar
 from models import MarketRegime, Side, Signal, SignalAction
 from strategies.base import BaseStrategy, StrategyContext
-from strategies.features import FeatureValues, FeatureWindow
+
+if TYPE_CHECKING:
+    from feeds.aggregator import Bar
+    from strategies.features import FeatureValues, FeatureWindow
 
 
 class MeanReversionStrategy(BaseStrategy):

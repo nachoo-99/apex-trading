@@ -13,19 +13,23 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from uuid import UUID
 
 # Make the repo importable when run from any cwd.
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from typing import TYPE_CHECKING
+
 import connectors  # noqa: E402
 from connectors.base import BrokerConnector  # noqa: E402
 from models import AccountSnapshot, Order, Position, Quote  # noqa: E402
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+    from uuid import UUID
 
 
 class _StubAlpaca(BrokerConnector):
@@ -56,7 +60,7 @@ class _StubAlpaca(BrokerConnector):
             buying_power=Decimal("100000"),
             portfolio_value=Decimal("100000"),
             high_water_mark=Decimal("100000"),
-            as_of=datetime.now(tz=timezone.utc),
+            as_of=datetime.now(tz=UTC),
         )
 
     def stream_prices(self, symbols: Sequence[str]) -> AsyncIterator[Quote]:  # pragma: no cover

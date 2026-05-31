@@ -21,15 +21,18 @@ running. The exporter HTTP server is started from ``main.py`` only if
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 import structlog
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 logger = structlog.get_logger(__name__)
 
 
 class _NoOp:
-    def labels(self, *args: Any, **kwargs: Any) -> "_NoOp":  # noqa: D401
+    def labels(self, *args: Any, **kwargs: Any) -> _NoOp:
         return self
 
     def inc(self, amount: float = 1.0) -> None:
@@ -47,7 +50,7 @@ def _metric(factory: Any, *args: Any, **kwargs: Any) -> Any:
         return _NoOp()
     try:
         return factory(*args, **kwargs)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("metrics.register_failed", name=args[0] if args else "?", error=str(exc))
         return _NoOp()
 
@@ -101,6 +104,28 @@ class Metrics:
             "apex_signal_latency_seconds",
             "Bar→order submit latency",
         )
+        self.dlq_messages = _metric(
+            Counter,
+            "apex_bus_dlq_messages_total",
+            "Messages escalated to the dead-letter queue",
+            ["stream"],
+        )
+
+    def initialize_labels(self, strategy_ids: list[str]) -> None:
+        """Pre-seed all known label combinations so metrics appear in Prometheus
+        at value 0 from startup — Grafana shows 0 instead of 'No data'."""
+        self.circuit_breaker.labels(layer="risk").set(0)
+        for sid in strategy_ids:
+            self.learning_accuracy.labels(strategy=sid).set(0)
+            for action in ("ENTER_LONG", "ENTER_SHORT", "EXIT_LONG", "EXIT_SHORT"):
+                self.signals_emitted.labels(strategy=sid, action=action)
+        for status in ("ok", "rejected", "failed"):
+            self.orders_submitted.labels(status=status)
+        for rule in (
+            "max_position_size", "max_total_exposure", "max_drawdown",
+            "max_open_positions", "max_consecutive_losses", "cooldown",
+        ):
+            self.risk_rejections.labels(rule=rule)
 
     @property
     def enabled(self) -> bool:
@@ -126,7 +151,7 @@ def start_http_server(port: int) -> bool:
         _start(port)
         logger.info("metrics.http_started", port=port)
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("metrics.http_start_failed", port=port, error=str(exc))
         return False
 

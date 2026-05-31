@@ -6,7 +6,7 @@ tests are the safety net for the stream layer.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -20,7 +20,7 @@ def _quote() -> Quote:
         symbol="aapl",
         bid=Decimal("100.01"),
         ask=Decimal("100.03"),
-        timestamp=datetime(2026, 4, 20, 14, 30, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 4, 20, 14, 30, tzinfo=UTC),
     )
 
 

@@ -17,13 +17,16 @@ warning so the downstream feature calculators don't see duplicates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import structlog
 
-from models import Quote
+if TYPE_CHECKING:
+    from decimal import Decimal
+
+    from models import Quote
 
 logger = structlog.get_logger(__name__)
 
@@ -80,11 +83,11 @@ class OHLCVAggregator:
 
     def _bucket_start(self, ts: datetime) -> datetime:
         if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
+            ts = ts.replace(tzinfo=UTC)
         seconds = int(ts.timestamp())
         window = self.bucket_seconds
         return datetime.fromtimestamp(
-            seconds - (seconds % window), tz=timezone.utc
+            seconds - (seconds % window), tz=UTC
         )
 
     def ingest(self, quote: Quote) -> list[Bar]:

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from datetime import UTC
 from decimal import Decimal
-
-from config import Settings
+from typing import TYPE_CHECKING
 
 from ai_research._http import JSONHTTPClient, ResearchHTTPError
 from ai_research.models import MarketContextSnapshot, SourceEvidence, SourceType
 
+if TYPE_CHECKING:
+    from config import Settings
 
 _SECTOR_PROXY_MAP: dict[str, tuple[str, str]] = {
     "technology": ("XLK", "bullish"),
@@ -57,7 +59,7 @@ class MarketContextWatcher:
                 SourceEvidence(
                     label="FMP quote snapshot",
                     source_type=SourceType.MARKET_DATA,
-                    source_url=f"https://financialmodelingprep.com/api/v3/quote/{symbol.upper()}",
+                    source_url=f"https://financialmodelingprep.com/stable/quote?symbol={symbol.upper()}",
                     verified=True,
                     verification_method="market_data_quote",
                     timestamp=_utcnow(),
@@ -67,8 +69,8 @@ class MarketContextWatcher:
 
     async def _fetch_quote(self, symbol: str, api_key: str) -> dict[str, object]:
         payload = await self._http.get_json(
-            f"https://financialmodelingprep.com/api/v3/quote/{symbol.upper()}",
-            params={"apikey": api_key},
+            "https://financialmodelingprep.com/stable/quote",
+            params={"symbol": symbol.upper(), "apikey": api_key},
         )
         if not isinstance(payload, list) or not payload:
             raise ResearchHTTPError(f"quote unavailable for {symbol.upper()}")
@@ -76,8 +78,8 @@ class MarketContextWatcher:
 
     async def _fetch_sector(self, symbol: str, api_key: str) -> str | None:
         payload = await self._http.get_json(
-            f"https://financialmodelingprep.com/api/v3/profile/{symbol.upper()}",
-            params={"apikey": api_key},
+            "https://financialmodelingprep.com/stable/profile",
+            params={"symbol": symbol.upper(), "apikey": api_key},
         )
         if not isinstance(payload, list) or not payload:
             return None
@@ -94,7 +96,10 @@ class MarketContextWatcher:
         proxy_symbol, default_bias = _SECTOR_PROXY_MAP.get(sector.lower(), (None, "unknown"))
         if proxy_symbol is None:
             return None, "unknown"
-        quote = await self._fetch_quote(proxy_symbol, api_key)
+        try:
+            quote = await self._fetch_quote(proxy_symbol, api_key)
+        except ResearchHTTPError:
+            return proxy_symbol, default_bias
         change_pct = _decimal_or_none(quote.get("changesPercentage"))
         if change_pct is None:
             return proxy_symbol, default_bias
@@ -115,6 +120,6 @@ def _decimal_or_none(value: object) -> Decimal | None:
 
 
 def _utcnow():
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)

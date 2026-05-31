@@ -12,7 +12,7 @@
 # also runs on devs' laptops.
 # ---------------------------------------------------------------------------
 
-ARG PYTHON_VERSION=3.11
+ARG PYTHON_VERSION=3.12
 
 # --- builder ---------------------------------------------------------------
 FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
@@ -28,7 +28,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY pyproject.toml README.md ./
+COPY pyproject.toml ./
 RUN pip wheel --wheel-dir=/wheels \
       alpaca-py ccxt \
       "redis[hiredis]" asyncpg \
@@ -38,7 +38,8 @@ RUN pip wheel --wheel-dir=/wheels \
       pydantic pydantic-settings pyyaml \
       tenacity orjson python-dateutil \
       scikit-learn numpy pandas hmmlearn \
-      feedparser nltk
+      feedparser nltk vaderSentiment \
+      python-telegram-bot
 
 
 # --- runtime ---------------------------------------------------------------

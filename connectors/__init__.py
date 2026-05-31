@@ -23,13 +23,28 @@ from connectors.base import (
 )
 
 
-def build_connector(settings: Settings | None = None) -> BrokerConnector:
-    """Return the configured primary connector.
+def build_connector(
+    settings: Settings | None = None,
+    *,
+    mode: str | None = None,
+) -> BrokerConnector:
+    """Return the configured connector.
+
+    When ``settings.dry_run`` is set (env ``DRY_RUN=1``) or ``mode`` is
+    ``"dry-run"``, a credential-free :class:`DryRunConnector` is returned so
+    the system boots and simulates fills without any broker keys. Otherwise
+    the configured ``broker.primary`` connector is built.
 
     Imports are deferred so that missing optional SDKs (ccxt, iol-py) don't
     break startup when only Alpaca is wired up.
     """
     cfg = settings or get_settings()
+
+    if cfg.dry_run or mode == "dry-run":
+        from connectors.dry_run import DryRunConnector
+
+        return DryRunConnector()
+
     primary = cfg.broker.primary.lower()
 
     if primary == "alpaca":
@@ -61,3 +76,13 @@ __all__ = [
     "RetryPolicy",
     "build_connector",
 ]
+
+
+def __getattr__(name: str) -> object:
+    # Lazy export so importing the package never pulls the connector in
+    # unless asked — keeps the deferred-import contract intact.
+    if name == "DryRunConnector":
+        from connectors.dry_run import DryRunConnector
+
+        return DryRunConnector
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

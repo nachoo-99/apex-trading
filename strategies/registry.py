@@ -7,14 +7,17 @@ passed through via ``StrategyContext.params``.
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config import Settings
 from strategies.base import BaseStrategy, StrategyContext
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
+
+if TYPE_CHECKING:
+    from config import Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -41,8 +44,8 @@ class StrategyRegistry:
 
 def _default_registry() -> StrategyRegistry:
     reg = StrategyRegistry()
-    reg.register("momentum", lambda ctx: MomentumStrategy(ctx))
-    reg.register("mean_reversion", lambda ctx: MeanReversionStrategy(ctx))
+    reg.register("momentum", MomentumStrategy)
+    reg.register("mean_reversion", MeanReversionStrategy)
     return reg
 
 

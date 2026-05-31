@@ -26,13 +26,12 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Sequence
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config import RiskConfig
 from models import (
     AccountSnapshot,
     Order,
@@ -47,6 +46,11 @@ from risk.circuit_breaker import (
     RiskTripReason,
     get_circuit_breaker,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from config import RiskConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -202,7 +206,7 @@ class RiskEngine:
             # Rule 6 — cooldown after loss.
             with self._state_lock:
                 until = self._cooldown_until.get(signal.symbol)
-            now = datetime.now(tz=timezone.utc)
+            now = datetime.now(tz=UTC)
             if until and now < until:
                 remaining = (until - now).total_seconds() / 60.0
                 rejections.append(
@@ -306,7 +310,7 @@ class RiskEngine:
             self._consecutive_losses += 1
             streak_for_log = self._consecutive_losses
             self._cooldown_until[trade.symbol] = (
-                datetime.now(tz=timezone.utc) + timedelta(minutes=cooldown_mins)
+                datetime.now(tz=UTC) + timedelta(minutes=cooldown_mins)
             )
             should_trip = (
                 self._consecutive_losses >= self._rules.max_consecutive_losses
@@ -396,10 +400,7 @@ class RiskEngine:
         cap_notional = account.equity * self._rules.max_position_size_pct
         cap_qty = (cap_notional / price).quantize(Decimal("0.0001"))
 
-        if signal.quantity_hint is not None:
-            qty = min(signal.quantity_hint, cap_qty)
-        else:
-            qty = cap_qty
+        qty = min(signal.quantity_hint, cap_qty) if signal.quantity_hint is not None else cap_qty
 
         if qty < 0:
             return Decimal("0")

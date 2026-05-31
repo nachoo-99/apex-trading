@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 import structlog
-
-from config import Settings
 
 from ai_research._http import JSONHTTPClient, ResearchHTTPError
 from ai_research.models import NewsHeadline, SourceType
 from ai_research.source_policy import classify_source
+
+if TYPE_CHECKING:
+    from config import Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -85,12 +86,12 @@ class NewsWatcher:
 
 def _parse_timestamp(value: Any) -> datetime:
     if not value:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     text = str(value).replace("Z", "+00:00")
     try:
         dt = datetime.fromisoformat(text)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
     except ValueError:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)

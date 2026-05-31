@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import structlog
 
-from config.settings import NotificationsConfig
+if TYPE_CHECKING:
+    from config.settings import NotificationsConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -37,11 +39,8 @@ class TelegramNotifier:
         self._enabled = t.enabled and bool(t.bot_token.get_secret_value()) and bool(t.chat_id)
         self._bot_token = t.bot_token.get_secret_value()
         self._chat_id = t.chat_id
-        self._base = (
-            f"https://api.telegram.org/bot{self._bot_token}/sendMessage"
-            if self._enabled
-            else ""
-        )
+        # URL is constructed inline at send-time — never stored — to avoid
+        # leaking the bot token via URL-bearing exception messages in logs.
 
     @property
     def enabled(self) -> bool:
@@ -56,7 +55,7 @@ class TelegramNotifier:
 
         try:
             import aiohttp  # type: ignore[import-not-found]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("notifier.aiohttp_missing", error=str(exc))
             return NotificationResult(
                 sent=False, channel="telegram", reason="aiohttp_missing"
@@ -68,9 +67,10 @@ class TelegramNotifier:
             "disable_web_page_preview": True,
         }
         try:
+            url = f"https://api.telegram.org/bot{self._bot_token}/sendMessage"
             timeout = aiohttp.ClientTimeout(total=8)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(self._base, json=payload) as resp:
+                async with session.post(url, json=payload) as resp:
                     body = await resp.text()
                     if resp.status >= 400:
                         logger.warning(
@@ -84,9 +84,11 @@ class TelegramNotifier:
                             reason=f"http_{resp.status}",
                         )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("notifier.telegram_failed", error=str(exc))
+            # Log only the exception type — str(exc) on aiohttp errors can
+            # include the request URL which carries the bot token.
+            logger.warning("notifier.telegram_failed", error=type(exc).__name__)
             return NotificationResult(
-                sent=False, channel="telegram", reason=str(exc)[:80]
+                sent=False, channel="telegram", reason=type(exc).__name__
             )
 
         return NotificationResult(sent=True, channel="telegram")

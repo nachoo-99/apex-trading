@@ -5,7 +5,6 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENV_PATH = PROJECT_ROOT / ".env"
 PAPER_API_BASE_URL = "https://paper-api.alpaca.markets"
@@ -206,7 +205,7 @@ def main() -> int:
             order_response = client.submit_order(order_data=order_request)
             _print_field("order_attempt_result", _dump_json(order_response))
             _print_field("raw_exception", None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _print_exception_details(exc)
 
         return 0

@@ -10,11 +10,15 @@ For now this stub keeps the connector factory type-safe.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
-from uuid import UUID
+from typing import TYPE_CHECKING
 
 from connectors.base import BrokerConnector, ConnectorError
-from models import AccountSnapshot, Order, Position, Quote
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+    from uuid import UUID
+
+    from models import AccountSnapshot, Order, Position, Quote
 
 
 class IOLConnector(BrokerConnector):

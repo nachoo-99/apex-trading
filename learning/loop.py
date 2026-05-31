@@ -13,12 +13,15 @@ predictions.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Protocol
+import contextlib
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
-from config.settings import LearningConfig
 from learning.meta_learner import MetaLearner, MetaLearnerRegistry, TrainingReport
+
+if TYPE_CHECKING:
+    from config.settings import LearningConfig
 
 logger = structlog.get_logger(__name__)
 
@@ -84,10 +87,8 @@ class LearningLoop:
         self._stopped.set()
         if self._task is not None:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
             self._task = None
 
     # ---- callbacks ----------------------------------------------------
@@ -108,11 +109,11 @@ class LearningLoop:
         while not self._stopped.is_set():
             try:
                 await self.retrain_once()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error("learning.loop.tick_failed", error=str(exc))
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def retrain_once(self) -> dict[str, TrainingReport]:
@@ -132,7 +133,7 @@ class LearningLoop:
             for cb in self._on_retrain:
                 try:
                     cb(report)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "learning.loop.listener_failed",
                         error=str(exc),
@@ -153,7 +154,7 @@ class LearningLoop:
             rows = await self._repo.closed_trades_for_learning(
                 learner.strategy_id, limit=5000
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "learning.loop.fetch_failed",
                 strategy=learner.strategy_id,
@@ -180,7 +181,7 @@ class LearningLoop:
                     artifact_path=None,
                     activate=True,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "learning.loop.persist_failed",
                     strategy=learner.strategy_id,

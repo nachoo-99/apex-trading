@@ -22,15 +22,11 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from decimal import Decimal
 from enum import StrEnum
 from time import monotonic
-from types import TracebackType
-from typing import Any, TypeVar
-from uuid import UUID
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import structlog
 from tenacity import (
@@ -40,7 +36,12 @@ from tenacity import (
     wait_exponential,
 )
 
-from models import AccountSnapshot, Order, Position, Quote
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from types import TracebackType
+    from uuid import UUID
+
+    from models import AccountSnapshot, Order, Position, Quote
 
 logger = structlog.get_logger(__name__)
 
@@ -216,11 +217,19 @@ class BrokerConnector(ABC):
         """
         return None
 
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[Any]:
+        """Fetch the last ``limit`` 1-minute bars for strategy feature warm-up.
+
+        Returns an empty list for connectors that do not support historical data
+        (dry-run, IOL, tests) so callers never need to branch on connector type.
+        """
+        return []
+
     async def heartbeat(self) -> bool:
         """Single heartbeat probe. Default calls ``get_equity``."""
         try:
             await self.get_equity()
-        except Exception as exc:  # noqa: BLE001 — intentional: log & flag
+        except Exception as exc:
             self._log.warning("heartbeat.failed", error=str(exc))
             return False
         return True
@@ -239,10 +248,8 @@ class BrokerConnector(ABC):
         if self._heartbeat_task is None:
             return
         self._heartbeat_task.cancel()
-        try:
+        with suppress(asyncio.CancelledError, Exception):
             await self._heartbeat_task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
         self._heartbeat_task = None
 
     async def _heartbeat_loop(self) -> None:

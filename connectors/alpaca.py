@@ -20,10 +20,10 @@ Key responsibilities beyond the ABC contract
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
-from datetime import datetime, timezone
+import contextlib
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import structlog
@@ -51,6 +51,9 @@ from models import (
     TimeInForce,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+
 logger = structlog.get_logger(__name__)
 
 
@@ -69,7 +72,11 @@ def _import_sdk() -> dict[str, Any]:
         from alpaca.trading.client import TradingClient  # type: ignore[import-not-found]
         from alpaca.trading.enums import (  # type: ignore[import-not-found]
             OrderSide as AlpacaSide,
+        )
+        from alpaca.trading.enums import (
             OrderStatus as AlpacaOrderStatus,
+        )
+        from alpaca.trading.enums import (
             TimeInForce as AlpacaTif,
         )
         from alpaca.trading.requests import (  # type: ignore[import-not-found]
@@ -196,7 +203,7 @@ class AlpacaConnector(BrokerConnector):
         if self._stream is not None:
             try:
                 await self._stream.stop_ws()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self._log.warning("alpaca.stream_stop_failed", error=str(exc))
             self._stream = None
         self._trading_client = None
@@ -221,7 +228,7 @@ class AlpacaConnector(BrokerConnector):
             return await self._guarded_call("cancel_order", _do)
         except ConnectorError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ConnectorError(f"cancel_order failed: {exc}") from exc
 
     async def get_positions(self) -> list[Position]:
@@ -251,13 +258,78 @@ class AlpacaConnector(BrokerConnector):
                 raw = await asyncio.to_thread(
                     client.get_order_by_client_id, str(client_order_id)
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if _is_not_found(exc):
                     return None
                 raise
             return _to_order(raw)
 
         return await self._guarded_call("get_order_by_client_id", _do)
+
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[Any]:
+        """Return the last ``limit`` 1-minute bars for strategy warm-up.
+
+        Uses Alpaca's historical data API (free IEX feed) so the feature
+        windows are pre-seeded when the market opens Monday morning rather
+        than waiting 20 minutes for Bollinger/RSI to fill.
+        """
+        try:
+            from alpaca.data.historical import StockHistoricalDataClient  # type: ignore[import-not-found]
+            from alpaca.data.requests import StockBarsRequest  # type: ignore[import-not-found]
+            from alpaca.data.timeframe import TimeFrame  # type: ignore[import-not-found]
+            from feeds.aggregator import Bar
+        except Exception as exc:
+            self._log.warning("alpaca.historical_bars_unavailable", error=str(exc))
+            return []
+
+        def _fetch() -> list[Any]:
+            from datetime import timedelta
+
+            data_client = StockHistoricalDataClient(
+                api_key=self._api_key,
+                secret_key=self._api_secret,
+            )
+            # start 7 calendar days back so weekends still return Friday's bars
+            start = datetime.now(UTC) - timedelta(days=7)
+            req = StockBarsRequest(
+                symbol_or_symbols=symbol,
+                timeframe=TimeFrame.Minute,
+                limit=limit,
+                feed="iex",
+                start=start,
+            )
+            bar_set = data_client.get_stock_bars(req)
+            raw_bars = list(bar_set[symbol]) if symbol in bar_set else []
+            result = []
+            for rb in raw_bars:
+                ts = rb.timestamp
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=UTC)
+                result.append(
+                    Bar(
+                        symbol=symbol,
+                        open=Decimal(str(rb.open)),
+                        high=Decimal(str(rb.high)),
+                        low=Decimal(str(rb.low)),
+                        close=Decimal(str(rb.close)),
+                        volume=int(rb.volume or 0),
+                        bucket_start=ts,
+                        bucket_end=ts,
+                    )
+                )
+            return result
+
+        try:
+            bars: list[Any] = await asyncio.to_thread(_fetch)
+            self._log.info(
+                "alpaca.historical_bars_fetched",
+                symbol=symbol,
+                count=len(bars),
+            )
+            return bars
+        except Exception as exc:
+            self._log.warning("alpaca.historical_bars_failed", symbol=symbol, error=str(exc))
+            return []
 
     # ---- Internals ------------------------------------------------------
 
@@ -270,7 +342,7 @@ class AlpacaConnector(BrokerConnector):
         client = self._require_client()
         try:
             raw = await asyncio.to_thread(client.get_account)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _reraise(exc)
             raise  # pragma: no cover
         equity = _as_decimal(raw.equity) or Decimal("0")
@@ -288,7 +360,7 @@ class AlpacaConnector(BrokerConnector):
             buying_power=buying_power,
             portfolio_value=portfolio_value,
             high_water_mark=max(equity, hwm),
-            as_of=datetime.now(tz=timezone.utc),
+            as_of=datetime.now(tz=UTC),
         )
 
     async def _submit(self, order: Order) -> Order:
@@ -310,14 +382,14 @@ class AlpacaConnector(BrokerConnector):
                     "filled_quantity": existing.filled_quantity,
                     "average_fill_price": existing.average_fill_price,
                     "submitted_at": existing.submitted_at,
-                    "updated_at": datetime.now(tz=timezone.utc),
+                    "updated_at": datetime.now(tz=UTC),
                 }
             )
 
         request = _build_request(sdk, order)
         try:
             raw = await asyncio.to_thread(client.submit_order, order_data=request)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _reraise(exc, client_order_id=order.client_order_id)
             raise  # pragma: no cover
 
@@ -325,8 +397,8 @@ class AlpacaConnector(BrokerConnector):
             update={
                 "broker_order_id": str(raw.id),
                 "status": _map_status(raw.status),
-                "submitted_at": datetime.now(tz=timezone.utc),
-                "updated_at": datetime.now(tz=timezone.utc),
+                "submitted_at": datetime.now(tz=UTC),
+                "updated_at": datetime.now(tz=UTC),
             }
         )
 
@@ -369,17 +441,15 @@ class _QuoteStream:
                     bid=_as_decimal(getattr(data, "bid_price", None)) or Decimal("0.01"),
                     ask=_as_decimal(getattr(data, "ask_price", None)) or Decimal("0.01"),
                     last=_as_decimal(getattr(data, "last_price", None)),
-                    timestamp=getattr(data, "timestamp", None) or datetime.now(tz=timezone.utc),
+                    timestamp=getattr(data, "timestamp", None) or datetime.now(tz=UTC),
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("alpaca.quote_parse_failed", error=str(exc))
                 return
             if self._queue.full():
                 # Drop oldest to keep the feed current.
-                try:
+                with contextlib.suppress(asyncio.QueueEmpty):
                     self._queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
             await self._queue.put(quote)
 
         stream.subscribe_quotes(on_quote, *self._symbols)
@@ -465,7 +535,7 @@ def _to_position(raw: Any) -> Position:
         current_price=current,
         unrealized_pnl=unrealized,
         realized_pnl=_as_decimal(getattr(raw, "realized_pl", None)) or Decimal("0"),
-        opened_at=getattr(raw, "created_at", None) or datetime.now(tz=timezone.utc),
+        opened_at=getattr(raw, "created_at", None) or datetime.now(tz=UTC),
     )
 
 
@@ -500,7 +570,7 @@ def _is_not_found(exc: BaseException) -> bool:
 def _reraise(exc: BaseException, *, client_order_id: UUID | None = None) -> None:
     code = getattr(exc, "status_code", None)
     msg = str(exc)
-    if code == 401 or code == 403 or "unauthorized" in msg.lower():
+    if code in {401, 403} or "unauthorized" in msg.lower():
         raise AuthenticationError(msg) from exc
     if code == 429 or "rate limit" in msg.lower():
         raise RateLimitedError(msg) from exc

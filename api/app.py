@@ -9,9 +9,10 @@ That keeps the HTTP surface isolated from trading-critical code paths.
 import asyncio
 import json
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Deque, Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 
@@ -38,22 +39,26 @@ class DashboardState:
     """
 
     settings: Settings
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     account: AccountSnapshot | None = None
     positions: list[Position] = field(default_factory=list)
-    recent_orders: Deque[Order] = field(default_factory=lambda: deque(maxlen=50))
-    recent_signals: Deque[Signal] = field(default_factory=lambda: deque(maxlen=100))
+    recent_orders: deque[Order] = field(default_factory=lambda: deque(maxlen=50))
+    recent_signals: deque[Signal] = field(default_factory=lambda: deque(maxlen=100))
     circuit_breaker: RiskCircuitBreaker | None = None
     news_feed: NewsFeed | None = None
     learners: MetaLearnerRegistry | None = None
     connector_state: str = "unknown"
     last_retrain: dict[str, dict[str, Any]] = field(default_factory=dict)
+    catalyst_reports: dict[str, Any] = field(default_factory=dict)
 
     def record_signal(self, signal: Signal) -> None:
         self.recent_signals.append(signal)
 
     def record_order(self, order: Order) -> None:
         self.recent_orders.append(order)
+
+    def record_catalyst_report(self, report: Any) -> None:
+        self.catalyst_reports[report.symbol] = report
 
     def update_account(self, snapshot: AccountSnapshot | None) -> None:
         self.account = snapshot
@@ -64,7 +69,7 @@ class DashboardState:
     # ---- serialisers ---------------------------------------------------
 
     def status_payload(self) -> dict[str, Any]:
-        uptime = (datetime.now(timezone.utc) - self.started_at).total_seconds()
+        uptime = (datetime.now(UTC) - self.started_at).total_seconds()
         cb_state = (
             self.circuit_breaker.state.value
             if self.circuit_breaker is not None
@@ -134,7 +139,7 @@ class WebSocketHub:
             for ws in self._peers:
                 try:
                     await ws.send_text(frame)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     dead.append(ws)
             for ws in dead:
                 self._peers.discard(ws)
@@ -170,10 +175,15 @@ def build_app(
             Request,
             WebSocket,
             WebSocketDisconnect,
+        )
+        from fastapi import (
             status as http_status,
         )
-        from fastapi.responses import JSONResponse, PlainTextResponse  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001
+        from fastapi.responses import (  # type: ignore[import-not-found]
+            JSONResponse,
+            PlainTextResponse,
+        )
+    except Exception as exc:
         raise RuntimeError(f"fastapi unavailable: {exc}") from exc
 
     hub = hub or WebSocketHub()
@@ -217,7 +227,7 @@ def build_app(
             return JSONResponse(dashboard_state.status_payload())
         except HTTPException:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("api.status.failed", error=str(exc))
             return JSONResponse(
                 {"detail": "status unavailable"},
@@ -255,6 +265,51 @@ def build_app(
             )
         return PlainTextResponse(generate_latest().decode("utf-8"), media_type=CONTENT_TYPE_LATEST)
 
+    @app.get("/catalyst", dependencies=auth_dep)
+    async def catalyst_all() -> list[dict[str, Any]]:
+        reports = list(state.catalyst_reports.values())
+        reports.sort(key=lambda r: r.analysis.catalyst_score, reverse=True)
+        return [r.as_dict() for r in reports]
+
+    @app.get("/catalyst/{symbol}", dependencies=auth_dep)
+    async def catalyst_symbol(symbol: str) -> Any:
+        report = state.catalyst_reports.get(symbol.upper())
+        if report is None:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail=f"no catalyst report for {symbol.upper()} yet",
+            )
+        return JSONResponse(report.as_dict())
+
+    @app.post("/breaker/reset", dependencies=auth_dep)
+    async def breaker_reset(request: Request) -> JSONResponse:
+        """Manually re-arm the risk circuit breaker.
+
+        Requires ``{"operator": "<name>"}`` in the JSON body.  The caller's
+        identifier is written to the audit log so every manual reset is
+        traceable.
+        """
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        operator = (body.get("operator") or "api").strip()[:64] or "api"
+        cb: Any = request.app.state.apex.circuit_breaker
+        if cb is None:
+            return JSONResponse(
+                {"detail": "circuit breaker not initialised"},
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        await cb.reset(operator=operator)
+        # Keep Prometheus in sync — the trip listener sets this to 2 but
+        # a manual reset via API never fired the listener path.
+        try:
+            from monitoring.metrics import metrics as _metrics
+            _metrics.circuit_breaker.labels(layer="risk").set(0)
+        except Exception:
+            pass
+        return JSONResponse({"status": "armed", "reset_by": operator})
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         expected = app.state.auth_token
@@ -275,7 +330,7 @@ def build_app(
                 await ws.receive_text()
         except WebSocketDisconnect:
             pass
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("api.ws.failed", error=str(exc))
         finally:
             await hub.unregister(ws)
@@ -293,8 +348,11 @@ def build_app(
                     "/orders",
                     "/signals",
                     "/news",
+                    "/catalyst",
+                    "/catalyst/{symbol}",
                     "/metrics",
                     "/ws",
+                    "POST /breaker/reset",
                 ],
             }
         )
@@ -337,17 +395,15 @@ async def run_dashboard(
         return None
     try:
         import uvicorn  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("api.uvicorn_unavailable", error=str(exc))
         return None
 
     is_loopback = host in {"127.0.0.1", "localhost", "::1"}
     if not auth_token and not is_loopback:
-        logger.error(
-            "api.unauthenticated_public_bind",
-            host=host,
-            port=port,
-            remediation="set APEX_DASHBOARD_TOKEN or bind to 127.0.0.1",
+        raise RuntimeError(
+            f"refusing to bind dashboard to {host}:{port} without APEX_DASHBOARD_TOKEN — "
+            "set the token or bind to 127.0.0.1"
         )
 
     config = uvicorn.Config(
