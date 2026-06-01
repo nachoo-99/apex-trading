@@ -197,7 +197,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     repo = await _maybe_build_repo(settings)
     reconciler = PositionReconciler(
         connector,
-        ledger=None,
+        ledger=repo,
         interval_seconds=settings.monitoring.reconciler_interval_seconds,
         drift_alert_usd=settings.risk.circuit_breaker.drift_alert_usd,
         breaker=breaker,
@@ -481,7 +481,7 @@ async def _drain_bars_into_execution(
 
     async def handler(envelope: Any) -> None:
         try:
-            payload = envelope.payload if hasattr(envelope, "payload") else envelope
+            payload = envelope.envelope.payload
             bar = _payload_to_bar(payload)
         except Exception as exc:
             logger.warning("exec.bar_pump.decode_failed", error=str(exc))

@@ -104,6 +104,7 @@ class PositionReconciler:
         interval_seconds: float = 60.0,
         drift_alert_usd: Decimal = Decimal("10"),
         breaker: RiskCircuitBreaker | None = None,
+        drift_grace_seconds: float = 90.0,
     ) -> None:
         self._connector = connector
         self._ledger = ledger
@@ -112,6 +113,9 @@ class PositionReconciler:
         self._breaker = breaker or get_circuit_breaker()
         self._task: asyncio.Task[None] | None = None
         self._last_report: DriftReport | None = None
+        self._drift_grace_seconds = drift_grace_seconds
+        # Maps a frozenset of drifting symbols → when drift was first seen.
+        self._drift_first_seen: dict[frozenset[str], datetime] = {}
 
     # ---- startup --------------------------------------------------------
 
@@ -198,6 +202,7 @@ class PositionReconciler:
         self._last_report = report
 
         if report.is_clean:
+            self._drift_first_seen.clear()
             logger.debug("reconciler.clean")
             return
 
@@ -211,10 +216,26 @@ class PositionReconciler:
         )
 
         if drift_usd >= self._drift_alert_usd:
-            # Use the sync nowait variant — the async `trip` call previously
-            # raced against the execution engine which reads `is_tripped`
-            # directly. `trip_nowait` sets state synchronously before the
-            # next scheduler tick.
+            # Auto-heal: sync ledger to broker truth (same as startup logic).
+            # This covers the normal case where a fill updated the broker
+            # position but the execution engine didn't update the ledger.
+            # Only trip the breaker if the heal itself fails.
+            if self._ledger:
+                try:
+                    await self._apply_broker_truth(broker_positions, ledger_positions)
+                    logger.info(
+                        "reconciler.auto_healed",
+                        drift_usd=str(drift_usd),
+                        only_broker=report.only_in_broker,
+                        only_ledger=report.only_in_ledger,
+                    )
+                    self._drift_first_seen.clear()
+                    return
+                except Exception as exc:
+                    logger.error("reconciler.auto_heal_failed", error=str(exc))
+                    # Fall through to trip the breaker — ledger is in an
+                    # unknown state and human intervention is required.
+
             logger.error(
                 "reconciler.drift_breaker_tripping",
                 drift_usd=str(drift_usd),
