@@ -12,11 +12,12 @@ datasources:
     type: postgres
     access: proxy
     url: timescaledb:5432
-    database: ${POSTGRES_DB:-apex}
-    user: ${POSTGRES_USER:-apex}
+    database: apex
+    user: apex
     secureJsonData:
-      password: ${POSTGRES_PASSWORD:-apex}
+      password: change_me_to_a_strong_random_password
     jsonData:
+      database: apex
       sslmode: disable
       postgresVersion: 1600
       timescaledb: true

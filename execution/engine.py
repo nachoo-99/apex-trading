@@ -156,7 +156,10 @@ class ExecutionEngine:
             logger.warning("execution.recovery.fetch_failed", error=str(exc))
             return 0
 
-        pending = [o for o in open_orders if o.status == OrderStatus.PENDING]
+        pending = [
+            o for o in open_orders
+            if o.status in (OrderStatus.PENDING, OrderStatus.SUBMITTED)
+        ]
         if not pending:
             return 0
 
@@ -278,6 +281,16 @@ class ExecutionEngine:
                 )
 
             order = self._build_order(signal, sized_qty=decision.sized_quantity)
+
+            # Alpaca rejects orders with notional < $1. Skip silently.
+            if order.quantity * reference_price < Decimal("1"):
+                logger.warning(
+                    "execution.below_min_notional",
+                    symbol=order.symbol,
+                    qty=str(order.quantity),
+                    notional=str(order.quantity * reference_price),
+                )
+                return ExecutionResult(signal=signal, reason="below_min_notional")
 
             # CRITICAL: persist with PENDING status BEFORE hitting the broker.
             # If this write fails and we have a repo, we abort — better to

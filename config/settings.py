@@ -227,6 +227,11 @@ class TelegramConfig(_Frozen):
     bot_token: SecretStr = SecretStr("")
     chat_id: str = ""
 
+    @field_validator("chat_id", mode="before")
+    @classmethod
+    def _coerce_chat_id(cls, v: Any) -> str:
+        return str(v) if v else ""
+
 
 class AlertsConfig(_Frozen):
     on_circuit_breaker: bool = True

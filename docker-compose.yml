@@ -99,6 +99,8 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       APEX_DASHBOARD_TOKEN: ${APEX_DASHBOARD_TOKEN:-}
       APEX_DASHBOARD_HOST: ${APEX_DASHBOARD_HOST:-0.0.0.0}
+      FMP_API_KEY: ${FMP_API_KEY:-}
+      AI_RESEARCH_ENABLED: ${AI_RESEARCH_ENABLED:-false}
     ports:
       # Bind FastAPI to loopback of the host. Use an SSH tunnel
       # (`ssh -L 8000:127.0.0.1:8000 ubuntu@<VM>`) to reach it, or put

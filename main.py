@@ -489,6 +489,9 @@ async def _drain_bars_into_execution(
         results = await exec_engine.on_bar(bar)
         for res in results:
             dash_state.record_signal(res.signal)
+            metrics.signals_emitted.labels(
+                strategy=res.signal.strategy_id, action=res.signal.action.value
+            ).inc()
             await hub.broadcast(
                 {
                     "type": "signal",

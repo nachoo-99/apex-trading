@@ -119,7 +119,7 @@ class Metrics:
             self.learning_accuracy.labels(strategy=sid).set(0)
             for action in ("ENTER_LONG", "ENTER_SHORT", "EXIT_LONG", "EXIT_SHORT"):
                 self.signals_emitted.labels(strategy=sid, action=action)
-        for status in ("ok", "rejected", "failed"):
+        for status in ("pending", "submitted", "filled", "cancelled", "rejected", "expired"):
             self.orders_submitted.labels(status=status)
         for rule in (
             "max_position_size", "max_total_exposure", "max_drawdown",
