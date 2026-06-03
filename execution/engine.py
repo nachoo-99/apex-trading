@@ -221,6 +221,80 @@ class ExecutionEngine:
             logger.warning("execution.recovery.completed", count=healed)
         return healed
 
+    # ---- order fill poller ---------------------------------------------
+
+    async def poll_pending_orders(self) -> int:
+        """Probe the broker for every PENDING/SUBMITTED order and update the ledger.
+
+        Runs every few seconds during live trading so fills, cancellations, and
+        rejections are reflected immediately — without waiting for the next startup
+        recovery. Calls acknowledge_fill() when a fill is detected so strategies
+        and the account cache stay in sync.
+
+        Returns the number of orders whose status changed.
+        """
+        if self._repo is None:
+            return 0
+
+        try:
+            open_orders = await self._repo.get_open_orders()
+        except Exception as exc:
+            logger.warning("execution.fill_poll.fetch_failed", error=str(exc))
+            return 0
+
+        if not open_orders:
+            return 0
+
+        resolved = 0
+        for order in open_orders:
+            try:
+                broker = await self._connector.get_order_by_client_id(
+                    order.client_order_id
+                )
+            except Exception as exc:
+                logger.warning(
+                    "execution.fill_poll.probe_failed",
+                    client_order_id=str(order.client_order_id),
+                    error=str(exc),
+                )
+                continue
+
+            if broker is None:
+                updated = order.model_copy(update={
+                    "status": OrderStatus.REJECTED,
+                    "updated_at": datetime.now(tz=UTC),
+                })
+                await self._safe_upsert_order(updated, context="fill_poll")
+                resolved += 1
+                continue
+
+            if broker.status == order.status:
+                continue
+
+            merged = order.model_copy(update={
+                "broker_order_id": broker.broker_order_id,
+                "status": broker.status,
+                "filled_quantity": broker.filled_quantity,
+                "average_fill_price": broker.average_fill_price,
+                "submitted_at": broker.submitted_at or order.submitted_at,
+                "filled_at": broker.filled_at,
+                "updated_at": datetime.now(tz=UTC),
+            })
+            await self._safe_upsert_order(merged, context="fill_poll")
+            resolved += 1
+
+            if broker.status == OrderStatus.FILLED:
+                logger.info(
+                    "execution.fill_confirmed",
+                    symbol=order.symbol,
+                    side=order.side.value,
+                    filled_qty=str(broker.filled_quantity),
+                    avg_price=str(broker.average_fill_price),
+                )
+                self.acknowledge_fill(order.symbol, order.side)
+
+        return resolved
+
     # ---- strategy ingestion --------------------------------------------
 
     async def on_bar(self, bar: Bar) -> list[ExecutionResult]:

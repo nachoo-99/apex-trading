@@ -117,7 +117,7 @@ class Metrics:
         self.circuit_breaker.labels(layer="risk").set(0)
         for sid in strategy_ids:
             self.learning_accuracy.labels(strategy=sid).set(0)
-            for action in ("ENTER_LONG", "ENTER_SHORT", "EXIT_LONG", "EXIT_SHORT"):
+            for action in ("enter_long", "enter_short", "exit_long", "exit_short"):
                 self.signals_emitted.labels(strategy=sid, action=action)
         for status in ("pending", "submitted", "filled", "cancelled", "rejected", "expired"):
             self.orders_submitted.labels(status=status)

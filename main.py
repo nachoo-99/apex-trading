@@ -398,6 +398,12 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     else:
         logger.info("catalyst.disabled", reason="AI_RESEARCH_ENABLED=false or FMP_API_KEY missing")
 
+    # -- Order fill poller ------------------------------------------------
+    fill_poll_task = asyncio.create_task(
+        _run_order_fill_poller(exec_engine, interval_seconds=10),
+        name="order.fill_poller",
+    )
+
     # -- Bar pump: bus → execution engine ---------------------------------
     bar_task: asyncio.Task[None] | None = None
     if bus is not None:
@@ -432,7 +438,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         pass
     finally:
         logger.info("apex.shutting_down")
-        for task in (bar_task, snapshot_task, feed_task, catalyst_task):
+        for task in (fill_poll_task, bar_task, snapshot_task, feed_task, catalyst_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -577,6 +583,34 @@ def _payload_to_bar(payload: Any) -> Bar:
         bucket_start=datetime.fromisoformat(payload["bucket_start"]),
         bucket_end=datetime.fromisoformat(payload["bucket_end"]),
     )
+
+
+# ---------------------------------------------------------------------------
+# Order fill poller
+# ---------------------------------------------------------------------------
+
+
+async def _run_order_fill_poller(
+    exec_engine: ExecutionEngine,
+    *,
+    interval_seconds: float = 10.0,
+) -> None:
+    """Poll every PENDING/SUBMITTED order against the broker every interval_seconds.
+
+    Bridges the gap between order submission and fill confirmation so the
+    ledger stays current during live trading — preventing wash-trade errors
+    and stale risk state.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            resolved = await exec_engine.poll_pending_orders()
+            if resolved:
+                logger.info("order_poller.resolved", count=resolved)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("order_poller.error", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
