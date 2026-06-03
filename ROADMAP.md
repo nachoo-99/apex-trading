@@ -1,7 +1,7 @@
 # APEX TRADING — Roadmap operacional
 
-**Actualizado:** 2026-05-31 (domingo 1:20 AM)
-**Estado actual:** paper trading listo, stack Docker verificado, dos estrategias activas
+**Actualizado:** 2026-06-03
+**Estado actual:** paper trading activo, stack Docker verificado, dos estrategias activas, Oracle Cloud pendiente semana 2
 
 ---
 
@@ -152,11 +152,11 @@ Esto sube la exposicion maxima de **$15,000 (15%)** a **$28,000 (28%)**.
 
 ---
 
-## Semana 4 — 22 junio al 26 junio (ajuste fino)
+## Semana 4 — 22 junio al 26 junio (ajuste fino + enriquecimiento AI)
 
-**Objetivo: primera decision informada sobre el sistema.**
+**Objetivo: primera decision informada sobre el sistema + integrar TradingAgents como capa de AI pre-market.**
 
-Con 3 semanas de datos:
+### Evaluacion con 3 semanas de datos
 
 | Resultado | Accion |
 |---|---|
@@ -164,6 +164,72 @@ Con 3 semanas de datos:
 | Sharpe entre 0 y 0.5 | Mantener, acumular mas trades |
 | Sharpe negativo | Revisar estrategia dominante, posible ajuste de parametros |
 | Circuit breaker tripado 2+ veces | Bajar `max_position_size_pct` a 0.03, investigar |
+
+### Integracion TradingAgents (enriquecimiento AI — NO reemplaza nada)
+
+**Repo:** https://github.com/TauricResearch/TradingAgents.git  
+**Package:** `tradingagents` v0.2.5
+
+TradingAgents agrega una capa de analisis multi-agente LLM que corre **una vez por dia, antes de que abra el mercado**. No toca las estrategias, el risk engine, ni el execution engine. Solo enriquece el scoring de AI research existente.
+
+#### Arquitectura de agentes a incorporar
+
+```
+analysts/    → Fundamentals Analyst, Sentiment Analyst, News Analyst, Technical Analyst
+researchers/ → debate bull vs bear (stress-test de la tesis de inversion)
+risk_mgmt/   → debate aggressive / conservative / neutral sobre el trade
+trader/      → sintetiza todo → decision final BUY / SELL / HOLD + conviction score
+```
+
+#### Como cambia el flujo
+
+```
+ANTES:
+  FMP scan cada 30 min → catalyst bias → estrategia ejecuta o no
+
+DESPUES:
+  Pre-market (10:00-10:30 ARG):
+    TradingAgents.propagate(symbol) → conviction score por simbolo
+      └─ bull/bear debate → risk debate → BUY/SELL/HOLD
+
+  Intraday cada 30 min (como siempre):
+    FMP catalyst scan → bias score
+
+  Señal de estrategia:
+    mean_reversion / momentum filtra por catalyst_score AND conviction_score → ejecuta
+```
+
+#### Compatibilidad con el stack actual
+
+| Componente | Compatible |
+|---|---|
+| LLM | Claude via `langchain-anthropic` (sin OpenAI key) |
+| Cache | Usa Redis — mismo `apex-redis` ya corriendo |
+| Python | >=3.10 ✓ |
+| Ejecucion | Solo pre-market — no afecta latencia intraday |
+
+#### Lo que NO incorporamos de TradingAgents
+
+- yfinance → usamos Alpaca + FMP
+- backtrader → tenemos nuestro execution engine
+- CLI propio → usamos nuestra API en FastAPI
+- El grafo completo en tiempo real → demasiado lento, solo pre-market
+
+#### Pasos de implementacion (semana 22-26 junio)
+
+1. Agregar `tradingagents` a `pyproject.toml`
+2. Crear `ai_research/tradingagents_client.py` — wrapper que llama `ta.propagate()` y exporta conviction score
+3. Modificar `ai_research/catalyst.py` para combinar FMP score + conviction score
+4. Agregar panel en Grafana: "TradingAgents Conviction Score por simbolo"
+5. Rebuild imagen Docker y deploy en Oracle Cloud
+6. Monitorear 1 semana antes de usar el conviction score como filtro duro
+
+#### Por que semana 4 y no antes
+
+- Semanas 1-3: datos baseline limpios — introducir nueva variable ahora contamina el analisis
+- Semana 2: Oracle Cloud deploy es suficiente complejidad
+- Semana 4: con 3 semanas de baseline se puede medir el impacto del enriquecimiento
+- Mes 2 (Julio): escalar posiciones con la AI ya mejorada
 
 ---
 
@@ -181,6 +247,10 @@ risk:
 
 El meta-learner empieza a tener datos significativos alrededor de 200 trades.
 Despues de 500 trades se activa completamente y filtra señales de baja probabilidad.
+
+**AI Research:** TradingAgents ya corriendo y validado desde semana 4. Si el conviction score
+mejoro el win rate respecto al baseline de junio, considerar usarlo como filtro obligatorio
+(no solo informativo) para señales de entrada.
 
 ---
 
@@ -241,8 +311,34 @@ DRY_RUN=0
 
 ## Regla de oro para escalar
 
-**Nunca cambiar dos parametros al mismo tiempo.**  
+**Nunca cambiar dos parametros al mismo tiempo.**
 Cambias uno, esperás 1 semana de datos, evaluás el impacto, recien entonces cambias el siguiente.
+
+---
+
+## Instrumentos actuales y sugerencias futuras
+
+### Activos ahora
+| Simbolo | Tipo | Por que |
+|---|---|---|
+| AAPL | Accion grande | Alta liquidez, mean reversion y momentum |
+| MSFT | Accion grande | Alta liquidez, sectorial con AAPL |
+| SPY | ETF S&P500 | Referencia de mercado, bueno para MR |
+| NVDA | Accion grande | Alta volatilidad, momentum fuerte |
+| TTWO | Accion mediana | Catalyst play GTA VI (solo MR) |
+| QQQ | ETF NASDAQ | Correlacionado con NVDA/MSFT (solo MR) |
+
+### Para evaluar en Mes 2 (si los resultados son positivos)
+| Simbolo | Tipo | Ventaja |
+|---|---|---|
+| GLD | ETF Oro | Ciclos claros, excelente para mean reversion |
+| AMZN | Accion grande | Alta liquidez, reacciona a macro |
+| META | Accion grande | Alta beta, momentum fuerte |
+
+### No recomendado por ahora
+- TQQQ/SQQQ: leveraged ETFs, drawdown 3x — esperar al meta-learner activo
+- Binance/crypto: conector en stub, requiere implementacion
+- IOL (acciones argentinas): conector en stub, requiere implementacion
 
 ---
 
@@ -278,32 +374,6 @@ sudo systemctl restart apex-trading
 # Backup de la base de datos
 docker exec apex-timescaledb pg_dump -U apex apex | gzip > apex-$(date +%F).sql.gz
 ```
-
----
-
-## Instrumentos actuales y sugerencias futuras
-
-### Activos ahora
-| Simbolo | Tipo | Por que |
-|---|---|---|
-| AAPL | Accion grande | Alta liquidez, mean reversion y momentum |
-| MSFT | Accion grande | Alta liquidez, sectorial con AAPL |
-| SPY | ETF S&P500 | Referencia de mercado, bueno para MR |
-| NVDA | Accion grande | Alta volatilidad, momentum fuerte |
-| TTWO | Accion mediana | Catalyst play GTA VI (solo MR) |
-| QQQ | ETF NASDAQ | Correlacionado con NVDA/MSFT (solo MR) |
-
-### Para evaluar en Mes 2 (si los resultados son positivos)
-| Simbolo | Tipo | Ventaja |
-|---|---|---|
-| GLD | ETF Oro | Ciclos claros, excelente para mean reversion |
-| AMZN | Accion grande | Alta liquidez, reacciona a macro |
-| META | Accion grande | Alta beta, momentum fuerte |
-
-### No recomendado por ahora
-- TQQQ/SQQQ: leveraged ETFs, drawdown 3x — esperar al meta-learner activo
-- Binance/crypto: conector en stub, requiere implementacion
-- IOL (acciones argentinas): conector en stub, requiere implementacion
 
 ---
 

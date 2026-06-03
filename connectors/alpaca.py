@@ -295,7 +295,6 @@ class AlpacaConnector(BrokerConnector):
                 symbol_or_symbols=symbol,
                 timeframe=TimeFrame.Minute,
                 limit=limit,
-                feed="iex",
                 start=start,
             )
             bar_set = data_client.get_stock_bars(req)
