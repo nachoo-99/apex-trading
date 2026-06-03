@@ -29,3 +29,6 @@ models/*.joblib
 .idea/
 .vscode/
 .DS_Store
+
+# Archivos temp de scripts de bash en Windows
+C:Users*
