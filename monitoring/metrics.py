@@ -132,6 +132,12 @@ class Metrics:
         self.expected_value_usd = _metric(
             Gauge, "apex_expected_value_usd", "Expected value per trade in USD", ["strategy"]
         )
+        self.tradingagents_score = _metric(
+            Gauge,
+            "apex_tradingagents_score",
+            "TradingAgents conviction score per symbol (15=Sell…85=Buy)",
+            ["symbol"],
+        )
 
     def initialize_labels(self, strategy_ids: list[str]) -> None:
         """Pre-seed all known label combinations so metrics appear in Prometheus

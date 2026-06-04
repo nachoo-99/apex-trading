@@ -701,6 +701,95 @@
     },
 
     {
+      "id": 28,
+      "title": "TradingAgents — Análisis Pre-Market Multi-Agente (modo pasivo)",
+      "type": "row",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 38 },
+      "collapsed": false
+    },
+
+    {
+      "id": 29,
+      "title": "Conviction Score por Símbolo",
+      "description": "15=Sell  30=Underweight  50=Hold  70=Overweight  85=Buy. MODO PASIVO — solo observación hasta semana 4.",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 12, "x": 0, "y": 39 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "horizontal",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "mappings": [
+            { "type": "value", "options": { "15": { "text": "SELL (15)", "color": "dark-red" } } },
+            { "type": "value", "options": { "30": { "text": "UNDERWEIGHT (30)", "color": "red" } } },
+            { "type": "value", "options": { "50": { "text": "HOLD (50)", "color": "yellow" } } },
+            { "type": "value", "options": { "70": { "text": "OVERWEIGHT (70)", "color": "green" } } },
+            { "type": "value", "options": { "85": { "text": "BUY (85)", "color": "dark-green" } } }
+          ],
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "dark-red", "value": null },
+              { "color": "red", "value": 20 },
+              { "color": "yellow", "value": 45 },
+              { "color": "green", "value": 65 },
+              { "color": "dark-green", "value": 80 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_tradingagents_score",
+          "legendFormat": "{{symbol}}"
+        }
+      ]
+    },
+
+    {
+      "id": 30,
+      "title": "Conviction Score — Evolución Histórica",
+      "description": "Cómo cambia la visión de los agentes por símbolo a lo largo del tiempo.",
+      "type": "timeseries",
+      "gridPos": { "h": 5, "w": 12, "x": 12, "y": 39 },
+      "options": {
+        "tooltip": { "mode": "multi" },
+        "legend": { "displayMode": "list", "placement": "bottom" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineInterpolation": "stepAfter", "fillOpacity": 10 },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 45 },
+              { "color": "green", "value": 65 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_tradingagents_score",
+          "legendFormat": "{{symbol}}"
+        }
+      ]
+    },
+
+    {
       "id": 27,
       "title": "Sharpe Ratio — Evolución Histórica",
       "description": "Evolución del Sharpe por estrategia. Meta sostenida: > 1.5 por 2 meses = go-live.",

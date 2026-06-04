@@ -24,7 +24,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         build-essential gcc g++ gfortran \
-        libffi-dev libssl-dev \
+        libffi-dev libssl-dev git \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -40,6 +40,14 @@ RUN pip wheel --wheel-dir=/wheels \
       scikit-learn numpy pandas hmmlearn \
       feedparser nltk vaderSentiment \
       python-telegram-bot
+
+# TradingAgents multi-agent layer (optional — bot runs fine without it)
+RUN pip wheel --wheel-dir=/wheels \
+      yfinance \
+      "langchain-anthropic>=0.3.0" \
+      "langgraph>=0.2.0" \
+      "tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git" \
+ || echo "[INFO] TradingAgents wheels skipped — package is optional"
 
 
 # --- runtime ---------------------------------------------------------------

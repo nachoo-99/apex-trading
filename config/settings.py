@@ -191,6 +191,12 @@ class AIResearchConfig(_Frozen):
     request_timeout_seconds: float = 20.0
     earnings_provider: str = "fmp"
     news_provider: str = "alpaca"
+    # TradingAgents multi-agent layer (passive mode until week 4)
+    anthropic_api_key: SecretStr = SecretStr("")
+    tradingagents_enabled: bool = False
+    tradingagents_deep_model: str = "claude-sonnet-4-6"
+    tradingagents_quick_model: str = "claude-haiku-4-5-20251001"
+    tradingagents_timeout_seconds: int = 150
 
     @field_validator("min_catalyst_score")
     @classmethod

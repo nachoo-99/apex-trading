@@ -50,6 +50,7 @@ class DashboardState:
     connector_state: str = "unknown"
     last_retrain: dict[str, dict[str, Any]] = field(default_factory=dict)
     catalyst_reports: dict[str, Any] = field(default_factory=dict)
+    conviction_scores: dict[str, Any] = field(default_factory=dict)
 
     def record_signal(self, signal: Signal) -> None:
         self.recent_signals.append(signal)
@@ -59,6 +60,9 @@ class DashboardState:
 
     def record_catalyst_report(self, report: Any) -> None:
         self.catalyst_reports[report.symbol] = report
+
+    def record_conviction(self, symbol: str, result: Any) -> None:
+        self.conviction_scores[symbol] = result
 
     def update_account(self, snapshot: AccountSnapshot | None) -> None:
         self.account = snapshot
@@ -280,6 +284,23 @@ def build_app(
                 detail=f"no catalyst report for {symbol.upper()} yet",
             )
         return JSONResponse(report.as_dict())
+
+    @app.get("/conviction", dependencies=auth_dep)
+    async def conviction_all() -> list[dict[str, Any]]:
+        """TradingAgents multi-agent conviction scores (passive mode — observability only)."""
+        results = list(state.conviction_scores.values())
+        results.sort(key=lambda r: r.score, reverse=True)
+        return [r.as_dict() for r in results]
+
+    @app.get("/conviction/{symbol}", dependencies=auth_dep)
+    async def conviction_symbol(symbol: str) -> Any:
+        result = state.conviction_scores.get(symbol.upper())
+        if result is None:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail=f"no conviction score for {symbol.upper()} yet — TradingAgents runs pre-market",
+            )
+        return JSONResponse(result.as_dict())
 
     @app.post("/breaker/reset", dependencies=auth_dep)
     async def breaker_reset(request: Request) -> JSONResponse:

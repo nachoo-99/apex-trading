@@ -392,6 +392,33 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
             print(f"[ERROR] Dashboard: {exc}", flush=True)
             return 3
 
+    # -- TradingAgents pre-market multi-agent scan (passive mode) ---------
+    ta_task: asyncio.Task[None] | None = None
+    if (
+        settings.ai_research.tradingagents_enabled
+        and settings.ai_research.anthropic_api_key.get_secret_value()
+    ):
+        from ai_research.tradingagents_client import TradingAgentsClient
+        ta_client = TradingAgentsClient(
+            anthropic_api_key=settings.ai_research.anthropic_api_key.get_secret_value(),
+            deep_model=settings.ai_research.tradingagents_deep_model,
+            quick_model=settings.ai_research.tradingagents_quick_model,
+            timeout_seconds=settings.ai_research.tradingagents_timeout_seconds,
+        )
+        if ta_client.available:
+            ta_task = asyncio.create_task(
+                _run_tradingagents_loop(ta_client, settings.data_feeds.symbols, dash_state),
+                name="tradingagents.loop",
+            )
+            logger.info("tradingagents.loop.started", symbols=settings.data_feeds.symbols)
+        else:
+            logger.info("tradingagents.loop.skipped", reason="package not installed")
+    else:
+        logger.info(
+            "tradingagents.disabled",
+            reason="TRADINGAGENTS_ENABLED=false or ANTHROPIC_API_KEY missing",
+        )
+
     # -- Catalyst research (FMP + optional OpenAI) ------------------------
     catalyst_task: asyncio.Task[None] | None = None
     if settings.ai_research.enabled and settings.ai_research.fmp_api_key.get_secret_value():
@@ -449,7 +476,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         pass
     finally:
         logger.info("apex.shutting_down")
-        for task in (fill_poll_task, bar_task, snapshot_task, feed_task, catalyst_task):
+        for task in (fill_poll_task, bar_task, snapshot_task, feed_task, catalyst_task, ta_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -658,6 +685,49 @@ async def _run_catalyst_loop(
                 logger.warning("catalyst.scan_failed", symbol=symbol, error=str(exc))
         try:
             await asyncio.sleep(interval_seconds)
+        except asyncio.CancelledError:
+            raise
+
+
+# ---------------------------------------------------------------------------
+# TradingAgents pre-market loop
+# ---------------------------------------------------------------------------
+
+
+async def _run_tradingagents_loop(
+    client: Any,
+    symbols: list[str],
+    dash_state: DashboardState,
+) -> None:
+    """Run multi-agent conviction analysis once per trading day (passive mode).
+
+    Passive mode = compute + log + publish to Prometheus, but do NOT gate any
+    trades. Activate as a hard filter in week 4 once 3 weeks of baseline data
+    validate that conviction scores improve win rate.
+    """
+    from datetime import date as _date
+
+    await asyncio.sleep(30)  # let the rest of the system warm up
+    last_run_date: _date | None = None
+
+    while True:
+        today = _date.today()
+        if last_run_date != today:
+            logger.info("tradingagents.scan.start", date=today.isoformat(), symbols=symbols)
+            for symbol in symbols:
+                try:
+                    result = await client.analyze(symbol, today)
+                    if result is not None:
+                        dash_state.record_conviction(symbol, result)
+                        metrics.tradingagents_score.labels(symbol=symbol).set(result.score)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("tradingagents.scan.symbol_failed", symbol=symbol, error=str(exc))
+            last_run_date = today
+            logger.info("tradingagents.scan.complete", date=today.isoformat())
+        try:
+            await asyncio.sleep(3600)  # re-check every hour (catches post-midnight date change)
         except asyncio.CancelledError:
             raise
 
