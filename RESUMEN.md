@@ -53,8 +53,8 @@ apex-trading/
 ├── strategies/
 │   ├── base.py                 # BaseStrategy ABC + StrategyContext + StrategyState
 │   ├── features.py             # EMA, RSI, ATR, Bollinger, ADX — pure-Decimal, sin numpy
-│   ├── momentum.py             # EMA crossover + ADX gate, stops/TP por ATR múltiplo
-│   ├── mean_reversion.py       # Bollinger touch + RSI, regime-aware confidence
+│   ├── momentum.py             # EMA crossover + ADX gate — hard gate: silencioso en RANGING
+│   ├── mean_reversion.py       # Bollinger+RSI, TP=BB_media+0.5×ATR (R:R ~1.1:1) — hard gate: silencioso en TRENDING
 │   └── registry.py             # build_enabled_strategies(settings)
 ├── execution/
 │   └── engine.py               # ExecutionEngine: signal → risk → broker → ledger
@@ -64,12 +64,16 @@ apex-trading/
 │   └── loop.py                 # LearningLoop: reentrena cada N horas, activa si OOS ≥ umbral
 ├── news/
 │   └── feed.py                 # RSS poller + sentiment (VADER o lexicón curado)
+├── ai_research/
+│   ├── catalyst_engine.py      # FMP fundamentals + market context + news scoring
+│   └── tradingagents_client.py # TradingAgentsGraph wrapper — Buy/OW/Hold/UW/Sell → score 85…15
 ├── monitoring/
 │   ├── logging.py              # structlog JSON/console + BootLogger spec-verbatim
-│   ├── metrics.py              # Prometheus exporter, no-op si falta la lib
+│   ├── metrics.py              # Prometheus: órdenes, señales, riesgo + Sharpe/WR/R:R/régimen/TA
+│   ├── performance.py          # PerformanceTracker: Sharpe, win rate, R:R, EV — corre cada 5 min
 │   └── notifier.py             # TelegramNotifier, fire-and-forget, nunca bloquea
 ├── api/
-│   └── app.py                  # FastAPI: /health /status /positions /orders /signals /news /metrics /ws
+│   └── app.py                  # FastAPI: /health /status /positions /catalyst /conviction /metrics /ws
 ├── main.py                     # orquestador: arma todo, honra kill-switch, maneja SIGINT/SIGTERM
 ├── scripts/
 │   └── boot_sim.py             # smoke test offline (stub del connector)
@@ -80,14 +84,32 @@ apex-trading/
 └── README.md
 ```
 
-## Flujo de datos (el pipeline en una línea)
+## Flujo de datos (el pipeline completo)
 
 ```
-Broker WS → Quote → OHLCVAggregator → Bar → RedisBus (market_data)
-         → Strategies → Signal → RedisBus (signals)
-         → RiskEngine.check → ExecutionEngine → Order (client_order_id UUID)
-         → BrokerConnector.place_order → Fill → RedisBus (fills) + Postgres
-         → Trade cerrado → LearningLoop (cada 6h) → nuevo modelo activo
+PRE-MARKET (1x/día):
+  TradingAgentsClient.analyze(symbol) → ConvictionResult (Buy…Sell)
+    → Prometheus apex_tradingagents_score{symbol}
+    → API GET /conviction/{symbol}
+
+INTRADAY cada 30 min:
+  CatalystEngine.scan_symbol(symbol) → CatalystReport (FMP score 0-100)
+    → API GET /catalyst/{symbol}
+
+CADA MINUTO (vivo):
+  Broker WS → Quote → OHLCVAggregator → Bar → RedisBus (market_data)
+    → RegimeDetector.observe() → MarketRegime (RANGING/TRENDING/VOLATILE/UNKNOWN)
+    → Strategies.on_bar() [hard gate por regime]
+      → MeanReversionStrategy — activa solo si NOT TRENDING
+      → MomentumStrategy     — activa solo si NOT RANGING
+    → Signal → RiskEngine.check → ExecutionEngine
+    → Order (UUID idempotente) → BrokerConnector.place_order
+    → Fill → Postgres (trades) + RedisBus (fills)
+    → Trade cerrado → LearningLoop (cada 6h) → nuevo modelo activo
+
+CADA 5 min:
+  PerformanceTracker → Sharpe / Win Rate / R:R / EV por estrategia
+    → Prometheus: apex_sharpe_ratio, apex_win_rate_pct, apex_rr_ratio, apex_expected_value_usd
 ```
 
 El bus de Redis separa productores de consumidores: cada módulo puede reiniciarse sin perder mensajes (XREADGROUP + PEL + ACK + DLQ después de N reintentos).
@@ -156,7 +178,7 @@ python main.py --mode dry-run
 pytest -q tests/
 ```
 
-82 tests en 9 módulos:
+98 tests en 10 módulos:
 
 | Módulo | Tests | Qué cubre |
 |---|---|---|
@@ -165,9 +187,11 @@ pytest -q tests/
 | `test_circuit_breaker.py` | 11 | Transiciones ARMED↔TRIPPED, listeners, reset operador |
 | `test_aggregator.py` | 6 | Bucket boundaries, late quotes, multi-symbol |
 | `test_streaming_codec.py` | 5 | Envelope round-trip, Decimal preservation, unknown kind |
-| `test_strategies.py` | 5 | Momentum crossover, mean reversion band touch, confidence boost |
+| `test_strategies.py` | 5 | Momentum crossover, mean reversion band touch, confidence boost, regime gates |
 | `test_execution_engine.py` | 4 | Approved path, dry-run, tripped breaker rejection, UUID unicidad |
 | `test_learning.py` | 10 | Regime detector, meta-learner training, news sentiment |
+| `test_ai_research.py` | 11 | CatalystEngine, FMP rule-based scoring, source policy |
+| `test_dry_run_connector.py` | 12 | DryRunConnector orders, fills, positions |
 
 ## Tareas completadas (28/28)
 
@@ -205,16 +229,29 @@ pytest -q tests/
 27. Tests de streams/strategies/execution/learning
 28. Verificación full-suite + boot end-to-end
 
-## Qué falta para producción real
+## Estado al 4 de junio 2026 — punto de inflexión
+
+El sistema pasó de "funcional" a orientado a **sistema excepcional**. Cambios del 4/6:
+
+| Cambio | Módulo | Impacto |
+|---|---|---|
+| R:R mean reversion 0.7→1.1 | `strategies/mean_reversion.py` | +50% ganancia por trade ganador |
+| Hard regime gates | `mean_reversion.py`, `momentum.py` | Elimina trades en contexto incorrecto |
+| Sharpe tracker en tiempo real | `monitoring/performance.py` | Métrica objetiva de calidad del sistema |
+| TradingAgents modo pasivo | `ai_research/tradingagents_client.py` | Conviction scores pre-market con Claude |
+| 7 paneles nuevos en Grafana | `infra/grafana/` | Sharpe, WR, R:R, EV, régimen, TA scores |
+
+**Criterio de go-live actualizado:** Sharpe > 1.5 por 2 meses consecutivos + 500 trades + sin drawdown trip.
+
+## Para llegar a producción real
 
 Son decisiones operativas, no código faltante:
 
-1. Credenciales reales en variables de entorno (nunca en el YAML).
-2. Aplicar `db/schema.sql` en una instancia Postgres+TimescaleDB gestionada.
-3. Acumular >500 trades cerrados antes de que el meta-learner comience a vetear señales (hasta entonces opera neutral = aprueba todo).
-4. Dashboards de Grafana consumiendo `/metrics` — el scrape endpoint ya está, falta el JSON de paneles.
-5. Monitorear el reconciler durante la primera semana: cualquier drift > $10 dispara el breaker.
+1. Deploy en Oracle Cloud (semana 2, 8-12 junio) — seguir `DEPLOY_ORACLE.md`.
+2. Acumular 500 trades cerrados — el meta-learner opera neutral hasta entonces.
+3. Monitorear el reconciler durante la primera semana — cualquier drift > $10 dispara el breaker.
+4. Verificar correlación conviction score vs win rate en semana 4 antes de activar TradingAgents como filtro.
 
-## Fase 3 (pendiente, no incluida)
+## Fase 3+ (futuras extensiones)
 
-Si querés extender: estrategia de sentimiento en vivo consumiendo `stream:news`, ensemble con voting de estrategias, backtester histórico con replay de Postgres, execution real en Binance/IOL (los connectors son stubs hoy), portfolio optimization con Kelly fraction, modelo LSTM reemplazando al HMM para detección de régimen.
+Estrategia de sentimiento en vivo consumiendo `stream:news`, ensemble con voting de estrategias, backtester histórico con replay de Postgres, execution real en Binance/IOL (connectors son stubs hoy), portfolio optimization con Kelly fraction, LSTM reemplazando al HMM para régimen, activación de TradingAgents como filtro duro.

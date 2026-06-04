@@ -1,7 +1,7 @@
 # APEX TRADING — Roadmap operacional
 
-**Actualizado:** 2026-06-04 01:01
-**Estado actual:** paper trading activo, stack Docker verificado, dos estrategias activas, Oracle Cloud pendiente semana 2
+**Actualizado:** 2026-06-04
+**Estado actual:** paper trading activo, stack Docker con rebuild pendiente para mañana, TradingAgents corriendo en modo pasivo, Oracle Cloud pendiente semana 2
 
 ---
 
@@ -208,84 +208,58 @@ Esto sube la exposicion maxima de **$15,000 (15%)** a **$28,000 (28%)**.
 
 ---
 
-## Semana 4 — 22 junio al 26 junio (ajuste fino + enriquecimiento AI)
+## Semana 4 — 22 junio al 26 junio (primera decision informada + activar TradingAgents como filtro)
 
-**Objetivo: primera decision informada sobre el sistema + integrar TradingAgents como capa de AI pre-market.**
+**Objetivo: evaluar 3 semanas de datos reales y activar TradingAgents como filtro duro si el conviction score demostró mejorar el win rate.**
+
+> **TradingAgents ya está corriendo desde el 4/6 en modo pasivo** — corre una vez por día pre-market,
+> calcula conviction scores (Buy/Overweight/Hold/Underweight/Sell) para los 6 símbolos y los publica
+> en Grafana y en `/conviction`. En semana 4 decidimos si activarlo como filtro.
 
 ### Evaluacion con 3 semanas de datos
 
 | Resultado | Accion |
 |---|---|
-| Sharpe > 0.5, win rate > 52% | Continuar en Fase 2, preparar Fase 3 |
-| Sharpe entre 0 y 0.5 | Mantener, acumular mas trades |
+| Sharpe > 1.0, win rate > 58% | Continuar en Fase 2, preparar Fase 3 |
+| Sharpe entre 0.5 y 1.0 | Mantener, acumular mas trades |
 | Sharpe negativo | Revisar estrategia dominante, posible ajuste de parametros |
 | Circuit breaker tripado 2+ veces | Bajar `max_position_size_pct` a 0.03, investigar |
 
-### Integracion TradingAgents (enriquecimiento AI — NO reemplaza nada)
-
-**Repo:** https://github.com/TauricResearch/TradingAgents.git  
-**Package:** `tradingagents` v0.2.5
-
-TradingAgents agrega una capa de analisis multi-agente LLM que corre **una vez por dia, antes de que abra el mercado**. No toca las estrategias, el risk engine, ni el execution engine. Solo enriquece el scoring de AI research existente.
-
-#### Arquitectura de agentes a incorporar
+### Cómo está funcionando TradingAgents hoy (modo pasivo)
 
 ```
-analysts/    → Fundamentals Analyst, Sentiment Analyst, News Analyst, Technical Analyst
-researchers/ → debate bull vs bear (stress-test de la tesis de inversion)
-risk_mgmt/   → debate aggressive / conservative / neutral sobre el trade
-trader/      → sintetiza todo → decision final BUY / SELL / HOLD + conviction score
+Flujo actual (pasivo):
+  Pre-market 1x/día:
+    TradingAgents.propagate(symbol, fecha) → Buy/Overweight/Hold/Underweight/Sell
+      └─ Fundamentals + Sentiment + News + Technical analysts
+      └─ Bull vs Bear debate (1 ronda)
+      └─ Risk debate (1 ronda)
+      └─ Portfolio Manager → decision final
+
+  Resultado:
+    → Prometheus: apex_tradingagents_score{symbol} (15=Sell…85=Buy)
+    → Grafana: panel "Conviction Score por Símbolo"
+    → API: GET /conviction y GET /conviction/{symbol}
+    → Logs: tradingagents.result con signal, score y bias
 ```
 
-#### Como cambia el flujo
+Usa Claude (`claude-sonnet-4-6` para razonamiento profundo, `claude-haiku-4-5-20251001` para pasos rápidos). El bot sigue operando normalmente — los conviction scores son observación pura.
 
-```
-ANTES:
-  FMP scan cada 30 min → catalyst bias → estrategia ejecuta o no
+### Decisión semana 4: activar como filtro duro o no
 
-DESPUES:
-  Pre-market (10:00-10:30 ARG):
-    TradingAgents.propagate(symbol) → conviction score por simbolo
-      └─ bull/bear debate → risk debate → BUY/SELL/HOLD
+Comparar en Grafana:
+- ¿Los días con conviction score `Sell/Underweight` (score < 40) coincidieron con trades perdedores?
+- ¿Los días con `Buy/Overweight` (score > 60) tuvieron mejor win rate?
 
-  Intraday cada 30 min (como siempre):
-    FMP catalyst scan → bias score
+**Si la correlación es clara (>10pp de diferencia):** activar filtro en `ai_research/tradingagents_client.py`:
 
-  Señal de estrategia:
-    mean_reversion / momentum filtra por catalyst_score AND conviction_score → ejecuta
+```python
+# En execution engine o catalyst_engine: agregar gate
+if conviction_score < 40 and action == ENTER_LONG:
+    return []  # bloquear entrada en días con visión bajista
 ```
 
-#### Compatibilidad con el stack actual
-
-| Componente | Compatible |
-|---|---|
-| LLM | Claude via `langchain-anthropic` (sin OpenAI key) |
-| Cache | Usa Redis — mismo `apex-redis` ya corriendo |
-| Python | >=3.10 ✓ |
-| Ejecucion | Solo pre-market — no afecta latencia intraday |
-
-#### Lo que NO incorporamos de TradingAgents
-
-- yfinance → usamos Alpaca + FMP
-- backtrader → tenemos nuestro execution engine
-- CLI propio → usamos nuestra API en FastAPI
-- El grafo completo en tiempo real → demasiado lento, solo pre-market
-
-#### Pasos de implementacion (semana 22-26 junio)
-
-1. Agregar `tradingagents` a `pyproject.toml`
-2. Crear `ai_research/tradingagents_client.py` — wrapper que llama `ta.propagate()` y exporta conviction score
-3. Modificar `ai_research/catalyst.py` para combinar FMP score + conviction score
-4. Agregar panel en Grafana: "TradingAgents Conviction Score por simbolo"
-5. Rebuild imagen Docker y deploy en Oracle Cloud
-6. Monitorear 1 semana antes de usar el conviction score como filtro duro
-
-#### Por que semana 4 y no antes
-
-- Semanas 1-3: datos baseline limpios — introducir nueva variable ahora contamina el analisis
-- Semana 2: Oracle Cloud deploy es suficiente complejidad
-- Semana 4: con 3 semanas de baseline se puede medir el impacto del enriquecimiento
-- Mes 2 (Julio): escalar posiciones con la AI ya mejorada
+**Si la correlación no es clara:** mantener pasivo y acumular más datos.
 
 ---
 
@@ -304,9 +278,7 @@ risk:
 El meta-learner empieza a tener datos significativos alrededor de 200 trades.
 Despues de 500 trades se activa completamente y filtra señales de baja probabilidad.
 
-**AI Research:** TradingAgents ya corriendo y validado desde semana 4. Si el conviction score
-mejoro el win rate respecto al baseline de junio, considerar usarlo como filtro obligatorio
-(no solo informativo) para señales de entrada.
+**AI Research:** TradingAgents corriendo en modo pasivo desde 4/6 — en semana 4 se decidió si activar como filtro. Si el conviction score demostró mejorar el win rate respecto al baseline, activar como filtro obligatorio para señales de entrada.
 
 ---
 
