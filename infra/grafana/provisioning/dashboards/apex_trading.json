@@ -471,6 +471,267 @@
           "legendFormat": "signal latency p95"
         }
       ]
+    },
+
+    {
+      "id": 20,
+      "title": "HACIA EL SISTEMA EXCEPCIONAL — Punto de inflexión 4/6/2026 01:01",
+      "type": "row",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 27 },
+      "collapsed": false
+    },
+
+    {
+      "id": 21,
+      "title": "Sharpe Ratio (por estrategia)",
+      "description": "Meta: > 1.5 para ir a live. Verde = 1.0+, amarillo = 0.5-1.0, rojo = < 0.5",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 28 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 3,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.5 },
+              { "color": "green", "value": 1.0 },
+              { "color": "super-light-green", "value": 1.5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_sharpe_ratio",
+          "legendFormat": "{{strategy}}"
+        }
+      ]
+    },
+
+    {
+      "id": 22,
+      "title": "Win Rate por Estrategia",
+      "description": "Meta: > 58% (con R:R 1.1:1 necesario para ser rentable). Verde = 58%+",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 28 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.50 },
+              { "color": "green", "value": 0.58 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_win_rate_pct",
+          "legendFormat": "{{strategy}}"
+        }
+      ]
+    },
+
+    {
+      "id": 23,
+      "title": "R:R Ratio Realizado",
+      "description": "Avg ganancia / avg pérdida. Meta: > 1.1 (mean_rev) y > 1.5 (momentum)",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 28 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.8 },
+              { "color": "green", "value": 1.1 },
+              { "color": "super-light-green", "value": 1.5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_rr_ratio",
+          "legendFormat": "{{strategy}}"
+        }
+      ]
+    },
+
+    {
+      "id": 24,
+      "title": "Valor Esperado por Trade (USD)",
+      "description": "win_rate × avg_win − loss_rate × avg_loss. Positivo = edge real",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 28 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0 },
+              { "color": "green", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_expected_value_usd",
+          "legendFormat": "{{strategy}}"
+        }
+      ]
+    },
+
+    {
+      "id": 25,
+      "title": "Progreso hacia Go-Live (trades cerrados)",
+      "description": "100 = primera validación estadística. 200 = escalado Fase 3. 500 = go-live con dinero real.",
+      "type": "gauge",
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 33 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "auto",
+        "showThresholdLabels": true,
+        "showThresholdMarkers": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 500,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 100 },
+              { "color": "orange", "value": 200 },
+              { "color": "green", "value": 500 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(apex_trades_closed_count)",
+          "legendFormat": "trades cerrados"
+        }
+      ]
+    },
+
+    {
+      "id": 26,
+      "title": "Régimen de Mercado por Símbolo",
+      "description": "0=UNKNOWN  1=RANGING (MR activo)  2=TRENDING (momentum activo)  3=VOLATILE (size reducido)",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 33 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "orientation": "horizontal",
+        "textMode": "auto",
+        "colorMode": "background"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "UNKNOWN", "color": "grey" } } },
+            { "type": "value", "options": { "1": { "text": "RANGING", "color": "blue" } } },
+            { "type": "value", "options": { "2": { "text": "TRENDING", "color": "green" } } },
+            { "type": "value", "options": { "3": { "text": "VOLATILE", "color": "orange" } } }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "grey", "value": null }]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_market_regime",
+          "legendFormat": "{{symbol}}"
+        }
+      ]
+    },
+
+    {
+      "id": 27,
+      "title": "Sharpe Ratio — Evolución Histórica",
+      "description": "Evolución del Sharpe por estrategia. Meta sostenida: > 1.5 por 2 meses = go-live.",
+      "type": "timeseries",
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 33 },
+      "options": {
+        "tooltip": { "mode": "multi" },
+        "legend": { "displayMode": "list", "placement": "bottom" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 3,
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineInterpolation": "smooth", "fillOpacity": 10 },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1.0 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "apex_sharpe_ratio",
+          "legendFormat": "Sharpe {{strategy}}"
+        }
+      ]
     }
 
   ],

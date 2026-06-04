@@ -110,6 +110,28 @@ class Metrics:
             "Messages escalated to the dead-letter queue",
             ["stream"],
         )
+        # --- Performance analytics (camino al sistema excepcional) -----------
+        self.sharpe_ratio = _metric(
+            Gauge, "apex_sharpe_ratio", "Annualized Sharpe ratio per strategy", ["strategy"]
+        )
+        self.win_rate_pct = _metric(
+            Gauge, "apex_win_rate_pct", "Win rate 0-1 per strategy", ["strategy"]
+        )
+        self.rr_ratio = _metric(
+            Gauge, "apex_rr_ratio", "Realized risk/reward ratio per strategy", ["strategy"]
+        )
+        self.market_regime = _metric(
+            Gauge,
+            "apex_market_regime",
+            "Market regime per symbol (0=unknown,1=ranging,2=trending,3=volatile)",
+            ["symbol"],
+        )
+        self.trades_closed = _metric(
+            Gauge, "apex_trades_closed_count", "Closed trades count per strategy", ["strategy"]
+        )
+        self.expected_value_usd = _metric(
+            Gauge, "apex_expected_value_usd", "Expected value per trade in USD", ["strategy"]
+        )
 
     def initialize_labels(self, strategy_ids: list[str]) -> None:
         """Pre-seed all known label combinations so metrics appear in Prometheus
@@ -117,6 +139,11 @@ class Metrics:
         self.circuit_breaker.labels(layer="risk").set(0)
         for sid in strategy_ids:
             self.learning_accuracy.labels(strategy=sid).set(0)
+            self.sharpe_ratio.labels(strategy=sid).set(0)
+            self.win_rate_pct.labels(strategy=sid).set(0)
+            self.rr_ratio.labels(strategy=sid).set(0)
+            self.trades_closed.labels(strategy=sid).set(0)
+            self.expected_value_usd.labels(strategy=sid).set(0)
             for action in ("enter_long", "enter_short", "exit_long", "exit_short"):
                 self.signals_emitted.labels(strategy=sid, action=action)
         for status in ("pending", "submitted", "filled", "cancelled", "rejected", "expired"):

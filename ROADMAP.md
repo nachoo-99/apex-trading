@@ -1,7 +1,63 @@
 # APEX TRADING — Roadmap operacional
 
-**Actualizado:** 2026-06-03
+**Actualizado:** 2026-06-04 01:01
 **Estado actual:** paper trading activo, stack Docker verificado, dos estrategias activas, Oracle Cloud pendiente semana 2
+
+---
+
+## PUNTO DE INFLEXION — 4 de junio 2026, 01:01
+
+Esta sesión marcó el cambio de objetivos: de "que el bot funcione" a "construir un sistema excepcional".
+
+### Diagnóstico del sistema anterior
+
+| Problema | Impacto | Estado |
+|---|---|---|
+| Mean reversion R:R 0.7:1 | Con 60% win rate apenas cubre costos | **Corregido** |
+| Ambas estrategias activas en cualquier régimen | Trades mediocres en contexto incorrecto | **Corregido** |
+| Sin tracking de Sharpe en tiempo real | No sabíamos si el sistema tenía edge | **Corregido** |
+
+### Los tres cambios implementados (4/6)
+
+**1. Fix R:R mean reversion (0.7:1 → ~1.1:1)**
+- Take profit cambiado de `bollinger_middle` a `bollinger_middle + 0.5×ATR`
+- Impacto: el mismo win rate ahora genera ~50% más ganancia
+
+**2. Hard regime gates — cada estrategia en su contexto**
+- Mean reversion: silenciosa en TRENDING (señales falsas en tendencia)
+- Momentum: silencioso en RANGING (whipsaws en mercado lateral)
+- Impacto esperado: win rate +8-12 puntos al eliminar trades en contexto incorrecto
+
+**3. Tracking de Sharpe en tiempo real**
+- Nuevo módulo `monitoring/performance.py` — calcula cada 5 minutos
+- Métricas nuevas: Sharpe, Win Rate por estrategia, R:R realizado, Valor Esperado por trade, Régimen por símbolo
+- Grafana: nueva fila "Hacia el Sistema Excepcional" con todos estos paneles
+
+### El criterio de éxito cambió
+
+```
+ANTES:  win rate > 48% AND Sharpe > 0.3
+AHORA:  win rate > 58% AND Sharpe > 1.0
+```
+
+La diferencia es la distancia entre "el bot no pierde" y "el bot genera un ingreso predecible".
+
+### La fórmula para saber cuánto vas a ganar
+
+Una vez que el sistema tenga Sharpe real medido sobre 200+ trades:
+
+```
+Capital necesario = ingreso mensual objetivo / retorno mensual del sistema (%)
+
+Ejemplos con Sharpe 1.0-1.5 (retorno ~2-3% mensual):
+  $5.000/mes  → necesitás $165k-$250k
+  $10.000/mes → necesitás $330k-$500k
+  $20.000/mes → necesitás $660k-$1M
+```
+
+Antes de ese número, cualquier proyección es sobre aire. El Sharpe real te dará el número correcto.
+
+---
 
 ---
 
@@ -128,9 +184,9 @@ Drawdown max = (equity_minimo - equity_maximo) / equity_maximo * 100
 
 ### Criterio de escalado Fase 1 → Fase 2
 
-**Si se cumplen las tres condiciones:**
-- Win rate > 48%
-- Sharpe > 0.3 (aunque sea pequeno, positivo)
+**Si se cumplen las tres condiciones (criterios actualizados 4/6):**
+- Win rate > 58% (nuevo umbral — con R:R 1.1:1 el breakeven es ~47%, pero queremos margen)
+- Sharpe > 1.0 (antes: 0.3 — nuevo estándar para sistema excepcional)
 - Circuit breaker no se tripo por drawdown
 
 **Entonces cambiar en `config/settings.yaml` en la VM:**
@@ -278,9 +334,9 @@ Las **tres condiciones deben cumplirse juntas**, no solo una:
 
 | Condicion | Como verificarlo |
 |---|---|
-| 500+ trades cerrados | `SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL` en TimescaleDB |
+| 500+ trades cerrados | Grafana → panel "Progreso hacia Go-Live" |
 | 3 meses sin trip por drawdown | Logs del circuit breaker — cero eventos `RiskTripReason.DRAWDOWN` |
-| Sharpe mensual > 0.8 por 2 meses consecutivos | Grafana → panel Equity Over Time |
+| Sharpe > 1.5 por 2 meses consecutivos | Grafana → panel "Sharpe Ratio Evolución Histórica" (actualizado 4/6: subimos de 0.8 a 1.5) |
 
 **Cuando esten las tres:** empezar con **$5,000-10,000 reales** en Alpaca Live, NO el capital completo. Mismos parametros de Fase 1 (5% por posicion).
 

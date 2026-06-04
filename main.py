@@ -38,7 +38,7 @@ from feeds import MarketDataFeed, OHLCVAggregator  # noqa: F401  (re-export proo
 from feeds.aggregator import Bar
 from learning import LearningLoop, MetaLearnerRegistry, RegimeDetector
 from models import AccountSnapshot, Order, Signal
-from monitoring import BootLogger, TelegramNotifier, configure_logging, metrics, start_http_server
+from monitoring import BootLogger, PerformanceTracker, TelegramNotifier, configure_logging, metrics, start_http_server
 from news import NewsFeed
 from risk import PositionReconciler, RiskEngine
 from risk.circuit_breaker import RiskTripReason, get_circuit_breaker
@@ -357,7 +357,17 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
 
     # -- Metrics HTTP ------------------------------------------------------
     start_http_server(settings.monitoring.prometheus_port)
-    metrics.initialize_labels([s.context.strategy_id for s in strategies])
+    strategy_ids = [s.context.strategy_id for s in strategies]
+    metrics.initialize_labels(strategy_ids)
+
+    # -- Performance tracker (Sharpe, win rate, R:R, expected value) ------
+    perf_tracker = PerformanceTracker(
+        repo=repo,
+        regime_detector=regime_detector,
+        strategy_ids=strategy_ids,
+        interval_seconds=300,
+    )
+    await perf_tracker.start()
 
     # -- Dashboard ---------------------------------------------------------
     dashboard: tuple[Any, asyncio.Task[Any]] | None = None
@@ -416,6 +426,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
                 dash_state=dash_state,
                 hub=hub,
                 notifier=notifier,
+                perf_tracker=perf_tracker,
             ),
             name="exec.bar_pump",
         )
@@ -445,6 +456,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
                     await task
         if feed is not None:
             await feed.stop()
+        await perf_tracker.stop()
         await learning_loop.stop()
         await news_feed.stop()
         if dashboard is not None:
@@ -480,6 +492,7 @@ async def _drain_bars_into_execution(
     dash_state: DashboardState,
     hub: WebSocketHub,
     notifier: TelegramNotifier,
+    perf_tracker: PerformanceTracker | None = None,
 ) -> None:
     """Consume market_data envelopes and feed them to the execution engine."""
     await bus.ensure_group(stream)
@@ -493,6 +506,8 @@ async def _drain_bars_into_execution(
             logger.warning("exec.bar_pump.decode_failed", error=str(exc))
             return
         results = await exec_engine.on_bar(bar)
+        if perf_tracker is not None:
+            perf_tracker.update_regime(bar.symbol)
         for res in results:
             dash_state.record_signal(res.signal)
             metrics.signals_emitted.labels(

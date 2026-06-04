@@ -8,8 +8,8 @@ Entry rules (long-only by default, can be flipped to short via params):
 Stops / targets are expressed as ATR multiples so the risk engine can
 compute position-specific stop-loss / take-profit prices.
 
-The strategy is regime-aware: in ``RANGING`` regimes we dampen confidence
-(the learning module later filters low-confidence signals out).
+Hard gate: in ``RANGING`` regimes the strategy is completely silent — momentum
+signals in sideways markets produce whipsaws. Mean-reversion dominates instead.
 """
 
 from __future__ import annotations
@@ -51,6 +51,10 @@ class MomentumStrategy(BaseStrategy):
         values: FeatureValues,
         regime: MarketRegime,
     ) -> list[Signal]:
+        # Hard regime gate: momentum produces whipsaws in ranging markets.
+        if regime == MarketRegime.RANGING:
+            return []
+
         if values.ema_fast is None or values.ema_slow is None:
             return []
 
