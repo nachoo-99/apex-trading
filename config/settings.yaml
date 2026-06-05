@@ -111,6 +111,11 @@ ai_research:
   request_timeout_seconds: 20.0
   earnings_provider: fmp
   news_provider: alpaca
+  anthropic_api_key: ${ANTHROPIC_API_KEY:-}
+  tradingagents_enabled: ${TRADINGAGENTS_ENABLED:-false}
+  tradingagents_deep_model: ${TRADINGAGENTS_DEEP_MODEL:-claude-sonnet-4-6}
+  tradingagents_quick_model: ${TRADINGAGENTS_QUICK_MODEL:-claude-haiku-4-5-20251001}
+  tradingagents_timeout_seconds: ${TRADINGAGENTS_TIMEOUT_SECONDS:-150}
 
 monitoring:
   prometheus_port: 9091

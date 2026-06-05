@@ -395,16 +395,22 @@ class RiskEngine:
         * Start from ``signal.quantity_hint`` if set, otherwise the max
           quantity implied by ``max_position_size_pct``.
         * Cap at the max.
-        * Floor at zero (rounded down to 4 decimals to keep Decimals sane).
+        * Short entries are floored to whole shares — Alpaca rejects fractional
+          short orders (code 42210000). Long entries allow 4-decimal fractions.
         """
+        from decimal import ROUND_DOWN
+
         cap_notional = account.equity * self._rules.max_position_size_pct
-        cap_qty = (cap_notional / price).quantize(Decimal("0.0001"))
+        cap_qty = cap_notional / price
 
         qty = min(signal.quantity_hint, cap_qty) if signal.quantity_hint is not None else cap_qty
 
         if qty < 0:
             return Decimal("0")
-        return qty
+
+        if signal.action == SignalAction.ENTER_SHORT:
+            return qty.quantize(Decimal("1"), rounding=ROUND_DOWN)
+        return qty.quantize(Decimal("0.0001"))
 
     @staticmethod
     def _effective_price(signal: Signal, reference: Decimal) -> Decimal:

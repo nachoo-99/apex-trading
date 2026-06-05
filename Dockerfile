@@ -66,8 +66,26 @@ RUN apt-get update \
  && useradd --system --create-home --shell /bin/bash apex
 
 COPY --from=builder /wheels /wheels
-RUN pip install --no-index --find-links=/wheels /wheels/*.whl \
- && rm -rf /wheels
+# Install core packages by name so pip resolves version conflicts instead of
+# choking on duplicate wheels (e.g. websockets 15.x vs 16.x built by separate
+# pip wheel runs for core deps vs TradingAgents).
+RUN pip install --no-index --find-links=/wheels \
+      alpaca-py ccxt \
+      "redis[hiredis]" asyncpg \
+      aiohttp httpx \
+      fastapi "uvicorn[standard]" \
+      prometheus-client structlog \
+      pydantic pydantic-settings pyyaml \
+      tenacity orjson python-dateutil \
+      scikit-learn numpy pandas hmmlearn \
+      feedparser nltk vaderSentiment \
+      python-telegram-bot
+# TradingAgents layer is optional — install it after core so any websockets
+# version conflict only fails this step, not the whole build.
+RUN pip install --no-index --find-links=/wheels \
+      yfinance langchain-anthropic langgraph tradingagents \
+ || echo "[INFO] TradingAgents runtime install skipped — optional"
+RUN rm -rf /wheels
 
 WORKDIR /app
 COPY --chown=apex:apex . /app

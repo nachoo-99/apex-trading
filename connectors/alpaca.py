@@ -298,7 +298,7 @@ class AlpacaConnector(BrokerConnector):
                 start=start,
             )
             bar_set = data_client.get_stock_bars(req)
-            raw_bars = list(bar_set[symbol]) if symbol in bar_set else []
+            raw_bars = list(bar_set.data.get(symbol, []))
             result = []
             for rb in raw_bars:
                 ts = rb.timestamp
