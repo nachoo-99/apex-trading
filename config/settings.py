@@ -191,8 +191,13 @@ class AIResearchConfig(_Frozen):
     request_timeout_seconds: float = 20.0
     earnings_provider: str = "fmp"
     news_provider: str = "alpaca"
-    # TradingAgents multi-agent layer (passive mode until week 4)
+    # Anthropic key shared by signal filter (and optionally TradingAgents)
     anthropic_api_key: SecretStr = SecretStr("")
+    # Claude Haiku signal confirmation filter — called once per ENTER signal
+    signal_filter_enabled: bool = True
+    signal_filter_model: str = "claude-haiku-4-5-20251001"
+    signal_filter_timeout_seconds: float = 10.0
+    # TradingAgents (disabled — replaced by signal_filter)
     tradingagents_enabled: bool = False
     tradingagents_deep_model: str = "claude-sonnet-4-6"
     tradingagents_quick_model: str = "claude-haiku-4-5-20251001"

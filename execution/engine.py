@@ -40,6 +40,7 @@ from models import (
 )
 
 if TYPE_CHECKING:
+    from ai_research.signal_filter import SignalFilter
     from feeds.aggregator import Bar
     from risk import RiskEngine, RiskRejection
     from strategies import BaseStrategy
@@ -116,6 +117,7 @@ class ExecutionEngine:
         signals_producer: StreamProducer | None = None,
         repo: _Repo | None = None,
         regime_provider: _RegimeProvider | None = None,
+        signal_filter: SignalFilter | None = None,
         dry_run: bool = False,
         account_cache_ttl_seconds: float = 1.0,
     ) -> None:
@@ -126,6 +128,7 @@ class ExecutionEngine:
         self._signals_producer = signals_producer
         self._repo = repo
         self._regime_provider = regime_provider
+        self._signal_filter = signal_filter
         self._dry_run = dry_run
         self._cached_account: AccountSnapshot | None = None
         self._cached_account_at: float = 0.0
@@ -220,6 +223,42 @@ class ExecutionEngine:
         if healed:
             logger.warning("execution.recovery.completed", count=healed)
         return healed
+
+    # ---- startup state seed --------------------------------------------
+
+    async def seed_strategy_state_from_broker(self) -> int:
+        """Seed strategy position state from current broker positions.
+
+        On restart, strategy state is empty — all symbols appear flat.
+        This causes EXIT signals to never fire for positions that survived
+        the restart. Calling this after resync_orders_on_startup restores
+        the correct long/short state so exits work on the first bar.
+
+        Returns the number of positions seeded.
+        """
+        try:
+            positions = await self._connector.get_positions()
+        except Exception as exc:
+            logger.warning("execution.seed_state.fetch_failed", error=str(exc))
+            return 0
+
+        seeded = 0
+        for pos in positions:
+            if pos.quantity == 0:
+                continue
+            side = Side.BUY if pos.quantity > 0 else Side.SELL
+            self.acknowledge_fill(pos.symbol, side)
+            logger.info(
+                "execution.seed_state.seeded",
+                symbol=pos.symbol,
+                side=side.value,
+                qty=str(pos.quantity),
+            )
+            seeded += 1
+
+        if seeded:
+            logger.info("execution.seed_state.completed", seeded=seeded)
+        return seeded
 
     # ---- order fill poller ---------------------------------------------
 
@@ -353,6 +392,30 @@ class ExecutionEngine:
                     rejections=decision.rejections,
                     reason=reasons,
                 )
+
+            # Claude signal filter — only for ENTER signals, exits always pass.
+            if self._signal_filter is not None:
+                filter_decision = await self._signal_filter.should_enter(
+                    signal, reference_price
+                )
+                if not filter_decision.approved:
+                    logger.info(
+                        "execution.signal_filter_denied",
+                        symbol=signal.symbol,
+                        action=signal.action.value,
+                        reason=filter_decision.reason,
+                        cached=filter_decision.cached,
+                    )
+                    await self._safe_insert_risk_event(
+                        kind="filter_denial",
+                        message=filter_decision.reason,
+                        context={"symbol": signal.symbol, "action": signal.action.value},
+                    )
+                    return ExecutionResult(
+                        signal=signal,
+                        rejected=True,
+                        reason=f"signal_filter: {filter_decision.reason}",
+                    )
 
             order = self._build_order(signal, sized_qty=decision.sized_quantity)
 

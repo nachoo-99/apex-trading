@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -569,6 +570,19 @@ def _is_not_found(exc: BaseException) -> bool:
 def _reraise(exc: BaseException, *, client_order_id: UUID | None = None) -> None:
     code = getattr(exc, "status_code", None)
     msg = str(exc)
+
+    # Alpaca embeds a business-level code in the JSON body even when the HTTP
+    # status is 403. Parse it first so we don't mis-classify order rejections
+    # (e.g., insufficient qty = 40310000) as authentication errors.
+    try:
+        alpaca_code = int(json.loads(msg).get("code", 0))
+    except Exception:
+        alpaca_code = 0
+
+    # Known Alpaca order-rejection codes (not auth-related).
+    if alpaca_code in {40310000, 40310001, 42210000, 42210001, 42210002}:
+        raise OrderRejectedError(client_order_id, msg) from exc
+
     if code in {401, 403} or "unauthorized" in msg.lower():
         raise AuthenticationError(msg) from exc
     if code == 429 or "rate limit" in msg.lower():

@@ -39,15 +39,8 @@ RUN pip wheel --wheel-dir=/wheels \
       tenacity orjson python-dateutil \
       scikit-learn numpy pandas hmmlearn \
       feedparser nltk vaderSentiment \
-      python-telegram-bot
-
-# TradingAgents multi-agent layer (optional — bot runs fine without it)
-RUN pip wheel --wheel-dir=/wheels \
-      yfinance \
-      "langchain-anthropic>=0.3.0" \
-      "langgraph>=0.2.0" \
-      "tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git" \
- || echo "[INFO] TradingAgents wheels skipped — package is optional"
+      python-telegram-bot \
+      "anthropic>=0.40.0"
 
 
 # --- runtime ---------------------------------------------------------------
@@ -79,13 +72,9 @@ RUN pip install --no-index --find-links=/wheels \
       tenacity orjson python-dateutil \
       scikit-learn numpy pandas hmmlearn \
       feedparser nltk vaderSentiment \
-      python-telegram-bot
-# TradingAgents layer is optional — install it after core so any websockets
-# version conflict only fails this step, not the whole build.
-RUN pip install --no-index --find-links=/wheels \
-      yfinance langchain-anthropic langgraph tradingagents \
- || echo "[INFO] TradingAgents runtime install skipped — optional"
-RUN rm -rf /wheels
+      python-telegram-bot \
+      anthropic \
+ && rm -rf /wheels
 
 WORKDIR /app
 COPY --chown=apex:apex . /app

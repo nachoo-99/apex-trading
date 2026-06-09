@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ai_research.catalyst_engine import CatalystEngine
+from ai_research.signal_filter import SignalFilter
 from api import DashboardState, run_dashboard
 from api.app import WebSocketHub
 from config import Settings, get_settings
@@ -246,6 +247,26 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     )
     await learning_loop.start()
 
+    # -- Signal filter (Claude Haiku — one call per ENTER signal) ----------
+    signal_filter: SignalFilter | None = None
+    anthropic_key = settings.ai_research.anthropic_api_key.get_secret_value()
+    if settings.ai_research.signal_filter_enabled and anthropic_key:
+        signal_filter = SignalFilter(
+            api_key=anthropic_key,
+            model=settings.ai_research.signal_filter_model,
+            timeout_seconds=settings.ai_research.signal_filter_timeout_seconds,
+            get_catalyst_context=lambda sym: _get_catalyst_context(sym, dash_state),
+        )
+        logger.info(
+            "signal_filter.enabled",
+            model=settings.ai_research.signal_filter_model,
+        )
+    else:
+        logger.info(
+            "signal_filter.disabled",
+            reason="SIGNAL_FILTER_ENABLED=false or ANTHROPIC_API_KEY missing",
+        )
+
     # -- Execution engine --------------------------------------------------
     exec_engine = ExecutionEngine(
         connector=connector,
@@ -255,6 +276,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         signals_producer=producers["signals"],
         repo=repo,
         regime_provider=regime_detector,
+        signal_filter=signal_filter,
         dry_run=settings.dry_run or args.mode == "dry-run",
         account_cache_ttl_seconds=settings.monitoring.account_cache_ttl_seconds,
     )
@@ -267,6 +289,16 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
             logger.warning("apex.orders_resynced", healed=healed)
     except Exception as exc:
         logger.error("apex.orders_resync_failed", error=str(exc))
+
+    # Seed strategy position state from live broker positions. Without this,
+    # strategies restart with empty state (all is_flat) and never emit EXIT
+    # signals for positions that survived the restart.
+    try:
+        seeded = await exec_engine.seed_strategy_state_from_broker()
+        if seeded:
+            logger.info("apex.strategy_state_seeded", positions=seeded)
+    except Exception as exc:
+        logger.error("apex.strategy_state_seed_failed", error=str(exc))
 
     # -- Strategy warm-up: seed feature windows with historical bars ------
     # Without this, Bollinger/RSI need 20+ live bars before any signal fires
@@ -491,6 +523,8 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
             server.should_exit = True
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(task, timeout=5)
+        if signal_filter is not None:
+            await signal_filter.aclose()
         await reconciler.stop()
         await connector.stop_heartbeat()
         await connector.disconnect()
@@ -653,6 +687,29 @@ async def _run_order_fill_poller(
             raise
         except Exception as exc:
             logger.warning("order_poller.error", error=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Catalyst context helper — used by signal filter
+# ---------------------------------------------------------------------------
+
+
+def _get_catalyst_context(symbol: str, dash_state: DashboardState) -> dict[str, Any] | None:
+    """Return catalyst context dict for a symbol from the latest DashboardState report.
+
+    Returns None if no report is available yet (filter will skip catalyst context).
+    """
+    report = dash_state.catalyst_reports.get(symbol.upper())
+    if report is None:
+        return None
+    analysis = getattr(report, "analysis", None)
+    if analysis is None:
+        return None
+    return {
+        "catalyst_score": getattr(analysis, "catalyst_score", 0),
+        "bias": getattr(analysis, "bias", "unknown"),
+        "suggested_action": getattr(analysis, "suggested_action", "unknown"),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ import structlog
 from tenacity import (
     AsyncRetrying,
     retry_if_exception_type,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_exponential,
 )
@@ -311,7 +312,7 @@ class BrokerConnector(ABC):
                 min=self._retry.initial_backoff_seconds,
                 max=self._retry.max_backoff_seconds,
             ),
-            retry=retry_if_exception_type(retry_on),
+            retry=retry_if_exception_type(retry_on) & retry_if_not_exception_type(no_retry),
             reraise=True,
             before_sleep=lambda rs: log.warning(
                 "op.retrying",
