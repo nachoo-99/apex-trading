@@ -193,10 +193,14 @@ class AIResearchConfig(_Frozen):
     news_provider: str = "alpaca"
     # Anthropic key shared by signal filter (and optionally TradingAgents)
     anthropic_api_key: SecretStr = SecretStr("")
-    # Claude Haiku signal confirmation filter — called once per ENTER signal
+    # LLM signal confirmation filter — one call per ENTER signal per day
+    # provider: "anthropic" (Claude) or "openai" (Groq/OpenAI-compatible)
     signal_filter_enabled: bool = True
+    signal_filter_provider: str = "anthropic"
     signal_filter_model: str = "claude-haiku-4-5-20251001"
+    signal_filter_base_url: str = ""   # override for Groq: https://api.groq.com/openai/v1
     signal_filter_timeout_seconds: float = 10.0
+    groq_api_key: SecretStr = SecretStr("")
     # TradingAgents (disabled — replaced by signal_filter)
     tradingagents_enabled: bool = False
     tradingagents_deep_model: str = "claude-sonnet-4-6"

@@ -247,25 +247,41 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     )
     await learning_loop.start()
 
-    # -- Signal filter (Claude Haiku — one call per ENTER signal) ----------
+    # -- Signal filter (LLM per ENTER signal — Anthropic or Groq free tier) --
+    # Provider selection is explicit: set SIGNAL_FILTER_PROVIDER to the one
+    # whose key you have. No silent cross-provider fallbacks (they use different
+    # API formats and different model namespaces).
     signal_filter: SignalFilter | None = None
-    anthropic_key = settings.ai_research.anthropic_api_key.get_secret_value()
-    if settings.ai_research.signal_filter_enabled and anthropic_key:
-        signal_filter = SignalFilter(
-            api_key=anthropic_key,
-            model=settings.ai_research.signal_filter_model,
-            timeout_seconds=settings.ai_research.signal_filter_timeout_seconds,
-            get_catalyst_context=lambda sym: _get_catalyst_context(sym, dash_state),
-        )
-        logger.info(
-            "signal_filter.enabled",
-            model=settings.ai_research.signal_filter_model,
-        )
+    if settings.ai_research.signal_filter_enabled:
+        provider = settings.ai_research.signal_filter_provider
+        if provider == "openai":
+            filter_key = settings.ai_research.groq_api_key.get_secret_value()
+            missing_hint = "GROQ_API_KEY"
+        else:
+            filter_key = settings.ai_research.anthropic_api_key.get_secret_value()
+            missing_hint = "ANTHROPIC_API_KEY"
+
+        if filter_key:
+            signal_filter = SignalFilter(
+                api_key=filter_key,
+                provider=provider,  # type: ignore[arg-type]
+                model=settings.ai_research.signal_filter_model,
+                base_url=settings.ai_research.signal_filter_base_url,
+                timeout_seconds=settings.ai_research.signal_filter_timeout_seconds,
+                get_catalyst_context=lambda sym: _get_catalyst_context(sym, dash_state),
+            )
+            logger.info(
+                "signal_filter.enabled",
+                provider=provider,
+                model=settings.ai_research.signal_filter_model,
+            )
+        else:
+            logger.warning(
+                "signal_filter.disabled",
+                reason=f"SIGNAL_FILTER_PROVIDER={provider} but {missing_hint} is not set",
+            )
     else:
-        logger.info(
-            "signal_filter.disabled",
-            reason="SIGNAL_FILTER_ENABLED=false or ANTHROPIC_API_KEY missing",
-        )
+        logger.info("signal_filter.disabled", reason="SIGNAL_FILTER_ENABLED=false")
 
     # -- Execution engine --------------------------------------------------
     exec_engine = ExecutionEngine(

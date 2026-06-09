@@ -113,8 +113,11 @@ ai_research:
   news_provider: alpaca
   anthropic_api_key: ${ANTHROPIC_API_KEY:-}
   signal_filter_enabled: ${SIGNAL_FILTER_ENABLED:-true}
+  signal_filter_provider: ${SIGNAL_FILTER_PROVIDER:-anthropic}
   signal_filter_model: ${SIGNAL_FILTER_MODEL:-claude-haiku-4-5-20251001}
+  signal_filter_base_url: ${SIGNAL_FILTER_BASE_URL:-}
   signal_filter_timeout_seconds: ${SIGNAL_FILTER_TIMEOUT:-10.0}
+  groq_api_key: ${GROQ_API_KEY:-}
   tradingagents_enabled: ${TRADINGAGENTS_ENABLED:-false}
   tradingagents_deep_model: ${TRADINGAGENTS_DEEP_MODEL:-claude-sonnet-4-6}
   tradingagents_quick_model: ${TRADINGAGENTS_QUICK_MODEL:-claude-haiku-4-5-20251001}
