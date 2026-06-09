@@ -71,8 +71,7 @@ runcmd:
   - ufw --force enable
 
   # --- Fetch the project ---------------------------------------------------
-  # >>> EDIT THIS LINE <<< with your own fork:
-  - git clone https://github.com/YOUR_USER/apex-trading.git /opt/apex-trading || true
+  - git clone https://github.com/nachoo-99/apex-trading.git /opt/apex-trading || true
   - chown -R ubuntu:ubuntu /opt/apex-trading
   - |
     if [ ! -f /opt/apex-trading/.env ]; then
