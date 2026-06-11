@@ -21,6 +21,14 @@ htmlcov/
 # Local logs when in degraded mode (Rule 5).
 *.log
 logs/
+data/
+
+# Captured runtime evidence (boot logs, API responses) — local artifacts,
+# may embed account numbers. Never committed.
+evidence/
+
+# Database backups
+backups/
 
 # Model artifacts — saved to object storage in prod.
 models/*.pkl

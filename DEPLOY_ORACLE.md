@@ -57,19 +57,20 @@ tiene un firewall superior a nivel de subred.
 En la consola → **Networking → Virtual Cloud Networks → vcn-… → Security Lists
 → Default Security List** → **Add Ingress Rules**:
 
-| Source CIDR | Protocol | Dest Port | Descripción               |
-|-------------|----------|-----------|---------------------------|
-| `0.0.0.0/0` | TCP      | `22`      | SSH (normalmente ya abierto) |
-| `0.0.0.0/0` | TCP      | `3000`    | Grafana                   |
+| Source CIDR | Protocol | Dest Port | Descripción                          |
+|-------------|----------|-----------|--------------------------------------|
+| `0.0.0.0/0` | TCP      | `22`      | SSH (normalmente ya abierto)         |
+| `0.0.0.0/0` | TCP      | `443`     | Dashboard vía Caddy (TLS + basic auth) |
+| `0.0.0.0/0` | TCP      | `9443`    | Prometheus vía Caddy (TLS + basic auth) |
 
-> **No exponemos 8000 al mundo.** El dashboard FastAPI queda bindeado a
-> `127.0.0.1:8000` dentro de la VM por defecto. Accedelo por SSH tunnel
-> (paso 5) o poné un reverse proxy (caddy/nginx) con TLS delante. Si
-> realmente querés exponerlo directo, fijate el paso 3 bis más abajo —
-> **requiere** generar `APEX_DASHBOARD_TOKEN`.
+> **Nada más se expone.** El dashboard FastAPI (8000), Grafana (3000),
+> Postgres (5432), Redis (6379) y Prometheus (9090) quedan bindeados a
+> loopback dentro de la VM. El único camino desde internet es el reverse
+> proxy Caddy con TLS + basic auth, y el dashboard además exige el bearer
+> token `APEX_DASHBOARD_TOKEN`.
 
-> **Seguridad:** si querés que solo tu IP acceda a Grafana, reemplazá
-> `0.0.0.0/0` por `TU.IP.PUBLICA/32`. Podés averiguarla en
+> **Seguridad:** si querés que solo tu IP acceda, reemplazá `0.0.0.0/0` por
+> `TU.IP.PUBLICA/32` en las reglas de 443/9443. Podés averiguarla en
 > `https://ifconfig.me`.
 
 ---
@@ -87,8 +88,16 @@ Llená como mínimo:
 ```env
 APP_ENV=prod
 JSON_LOGS=1
-DRY_RUN=0
 
+# MODO PAPER 24/7 — NO CAMBIAR hasta completar GO_LIVE_CHECKLIST.md.
+# DRY_RUN=1: las órdenes se simulan en memoria, jamás salen del proceso.
+# /status tiene que devolver connector: "dry_run".
+DRY_RUN=1
+# Datos de mercado REALES (quotes + barras) desde la data API de Alpaca,
+# con fills simulados al precio real de mercado:
+DRY_RUN_DATA_SOURCE=alpaca
+
+# Keys PAPER de Alpaca (solo se usan para datos de mercado en este modo):
 ALPACA_API_KEY=PKXXXXXXXXXXXXXXXXXX
 ALPACA_API_SECRET=SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS
 ALPACA_PAPER=true
@@ -97,26 +106,27 @@ POSTGRES_PASSWORD=<generá uno fuerte con `openssl rand -base64 24`>
 GRAFANA_PASSWORD=<generá uno fuerte con `openssl rand -base64 24`>
 
 APEX_DASHBOARD_TOKEN=<generá uno con `openssl rand -hex 32`>
-# Dejá el bind en 127.0.0.1:8000 salvo que estés seguro de lo que hacés:
+# El bind queda en loopback — Caddy es quien publica 443:
 APEX_DASHBOARD_BIND=127.0.0.1:8000
+
+# Basic auth del reverse proxy (capa extra sobre el bearer token).
+# Hash: docker run --rm caddy:2-alpine caddy hash-password --plaintext 'TU_PASSWORD'
+# OJO: escapá cada `$` del hash como `$$` (interpolación de docker compose).
+CADDY_BASIC_AUTH_USER=apex
+CADDY_BASIC_AUTH_HASH=$$2a$$14$$...
 
 TELEGRAM_BOT_TOKEN=123456:AAE...
 TELEGRAM_CHAT_ID=98765432
 ```
 
-### 3 bis. Exponer el dashboard al internet (opcional)
+### 3 bis. Acceso al dashboard desde internet
 
-Si querés entrar al dashboard sin SSH tunnel:
-
-1. Generá `APEX_DASHBOARD_TOKEN` con `openssl rand -hex 32` y guardalo.
-2. En `.env` cambiá `APEX_DASHBOARD_BIND=0.0.0.0:8000`.
-3. Abrí el puerto 8000 en la Security List (ver paso 2, pero con tu IP).
-4. Reiniciá: `sudo systemctl restart apex-trading`.
-5. Todas las requests tienen que incluir `Authorization: Bearer <TOKEN>`.
-
-Para algo más serio usá un reverse proxy (caddy/nginx) con TLS automático
-de Let's Encrypt — dejá el bind en loopback y que el proxy hable al bot
-por la red de docker.
+Ya viene resuelto por el servicio `caddy` del compose: TLS (certificado
+interno autofirmado — el browser avisa una vez) + basic auth en `:443`, y
+el FastAPI exige además `Authorization: Bearer <APEX_DASHBOARD_TOKEN>`.
+Si tenés un dominio apuntando a la VM, editá `infra/caddy/Caddyfile`
+(reemplazá `:443` por tu dominio y borrá `tls internal`) para certificados
+automáticos de Let's Encrypt.
 
 Permisos estrictos:
 ```bash
@@ -133,14 +143,24 @@ sudo systemctl enable --now apex-trading
 ```
 
 Esto construye la imagen (la primera vez tarda 5-10 min en arm64 porque compila
-algunas wheels) y levanta los 5 containers: `apex-redis`, `apex-timescaledb`,
-`apex-trader`, `apex-prometheus`, `apex-grafana`.
+algunas wheels) y levanta los 6 containers: `apex-redis`, `apex-timescaledb`,
+`apex-trader`, `apex-prometheus`, `apex-grafana`, `apex-caddy`.
 
-Verificación rápida:
+Verificación rápida (el `connector: "dry_run"` es el gate crítico del modo paper):
 ```bash
-docker compose ps
+docker compose ps                          # todos Up (healthy)
 curl -s http://localhost:8000/health
-curl -s http://localhost:8000/status | jq
+curl -s -H "Authorization: Bearer $APEX_DASHBOARD_TOKEN" \
+    http://localhost:8000/status | jq .connector    # → "dry_run"
+```
+
+Capturá la evidencia del boot:
+```bash
+mkdir -p evidence
+docker compose ps > evidence/deploy_boot.txt
+docker logs apex-trader 2>&1 | head -100 >> evidence/deploy_boot.txt
+curl -s -H "Authorization: Bearer $APEX_DASHBOARD_TOKEN" \
+    http://localhost:8000/status >> evidence/deploy_boot.txt
 ```
 
 Los logs:
@@ -154,23 +174,20 @@ docker compose logs -f --tail=200              # todos
 
 ## 5. Acceso al dashboard
 
-**Por defecto el dashboard solo escucha en `127.0.0.1:8000` dentro de la VM**
-(y dentro del container, en `0.0.0.0:8000` para que docker lo pueda
-proxyar al loopback del host). Para alcanzarlo desde tu laptop:
-
-```bash
-# Desde tu máquina:
-ssh -L 8000:127.0.0.1:8000 ubuntu@<PUBLIC_IP>
-# Y después abrí http://localhost:8000/status en el browser.
-# Si hay token configurado, añadí el header:
-curl -H "Authorization: Bearer $APEX_DASHBOARD_TOKEN" http://localhost:8000/status
-```
-
-- **Dashboard (FastAPI + WS):** accesible vía SSH tunnel como arriba, o
-  expuesto públicamente con token si seguiste el paso 3 bis.
-- **Grafana:** `http://<PUBLIC_IP>:3000` (usuario `admin`, password del `.env`).
-- **Prometheus** queda accesible solo desde dentro de la VM
-  (`127.0.0.1:9090`), no se expone al internet por diseño.
+- **Dashboard (FastAPI + WS):** `https://<PUBLIC_IP>/` con la basic auth de
+  Caddy (que tras validar inyecta el bearer token hacia el FastAPI):
+  ```bash
+  curl -k -u apex:TU_PASSWORD https://<PUBLIC_IP>/status | jq
+  ```
+  (`-k` por el certificado autofirmado; con dominio + Let's Encrypt no hace
+  falta. El WebSocket `/ws` sigue pidiendo `?token=<APEX_DASHBOARD_TOKEN>`.)
+  Importante: en `.env` seteá `APEX_DOMAIN=<PUBLIC_IP>` — es el subject del
+  certificado TLS.
+- **Prometheus:** `https://<PUBLIC_IP>:9443/` (misma basic auth).
+- **Grafana (Phase 4):** loopback only — SSH tunnel:
+  `ssh -L 3000:127.0.0.1:3000 ubuntu@<PUBLIC_IP>` → `http://localhost:3000`.
+- El SSH tunnel clásico al dashboard sigue funcionando:
+  `ssh -L 8000:127.0.0.1:8000 ubuntu@<PUBLIC_IP>`.
 
 Cambiá la password de Grafana en el primer login.
 
@@ -228,20 +245,24 @@ sudo systemctl start apex-trading
 
 ---
 
-## 8. Backups (opcional pero barato)
+## 8. Backups (automáticos)
 
-TimescaleDB persiste en el volume `timescale_data`. Backup semanal a Object
-Storage (también tier free hasta 20 GB):
+TimescaleDB persiste en el volume `timescale_data`. El cloud-init instala un
+cron diario (04:15 UTC) que corre `scripts/backup_timescale.sh`: dump en
+formato custom (`pg_dump -Fc`) a `/opt/apex-trading/backups/` con retención
+de 14 días.
+
+Verificar que el backup funciona y es restorable (restore en seco a una DB
+descartable, no toca datos vivos):
 
 ```bash
-docker exec apex-timescaledb pg_dump -U apex apex | gzip > /home/ubuntu/apex-$(date +%F).sql.gz
+./scripts/backup_timescale.sh
+./scripts/restore_check.sh          # usa el dump más reciente
+tail /opt/apex-trading/backups/backup.log
 ```
 
-Agendalo en cron:
-```bash
-crontab -e
-# 0 4 * * 0  docker exec apex-timescaledb pg_dump -U apex apex | gzip > /home/ubuntu/backups/apex-$(date +\%F).sql.gz
-```
+Opcional: subir los dumps a Oracle Object Storage (free hasta 20 GB) para
+tener una copia fuera de la VM.
 
 ---
 

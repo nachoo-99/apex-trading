@@ -13,8 +13,14 @@
 | `apex-trader` | `apex-trading:latest` | `127.0.0.1:8000` (dashboard), `127.0.0.1:9091` (metrics) | ✅ healthy |
 | `apex-redis` | `redis:7.2-alpine` | `127.0.0.1:6379` | ✅ healthy |
 | `apex-timescaledb` | `timescale/timescaledb:latest-pg16` | `127.0.0.1:5432` | ✅ healthy |
-| `apex-prometheus` | `prom/prometheus:latest` | `127.0.0.1:9090` | ✅ up |
-| `apex-grafana` | `grafana/grafana:latest` | `0.0.0.0:3000` (único puerto público) | ✅ up |
+| `apex-prometheus` | `prom/prometheus:latest` | `127.0.0.1:9090` | ✅ healthy |
+| `apex-grafana` | `grafana/grafana:latest` | `127.0.0.1:3000` (loopback, Phase 4) | ✅ healthy |
+| `apex-caddy` | `caddy:2-alpine` | `0.0.0.0:443` (dashboard), `0.0.0.0:9443` (Prometheus) — únicos puertos públicos, TLS + basic auth | ✅ healthy |
+
+> **Desde 11/6/2026 el stack corre con `DRY_RUN=1` + `DRY_RUN_DATA_SOURCE=alpaca`:**
+> connector simulado en memoria (`/status` → `connector: "dry_run"`), datos de
+> mercado REALES vía la data API de Alpaca. Ninguna orden sale del proceso.
+> Ver `DEPLOY_ORACLE.md` y `GO_LIVE_CHECKLIST.md`.
 
 **Cuenta Alpaca Paper (PA3K4HO2TZ5D):** equity $99,998.77 · cash $99,890 · buying_power $199,888.77  
 **Circuit breaker:** ARMED  

@@ -10,7 +10,7 @@ services:
   redis:
     image: redis:7.2-alpine
     container_name: apex-redis
-    restart: always
+    restart: unless-stopped
     command: >
       redis-server
       --appendonly yes
@@ -38,7 +38,7 @@ services:
   timescaledb:
     image: timescale/timescaledb:latest-pg16
     container_name: apex-timescaledb
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-apex}
       POSTGRES_USER: ${POSTGRES_USER:-apex}
@@ -72,7 +72,7 @@ services:
       dockerfile: Dockerfile
     image: apex-trading:latest
     container_name: apex-trader
-    restart: always
+    restart: unless-stopped
     depends_on:
       redis:
         condition: service_healthy
@@ -82,7 +82,8 @@ services:
       APP_ENV: ${APP_ENV:-prod}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       JSON_LOGS: ${JSON_LOGS:-1}
-      DRY_RUN: ${DRY_RUN:-0}
+      DRY_RUN: ${DRY_RUN:-1}
+      DRY_RUN_DATA_SOURCE: ${DRY_RUN_DATA_SOURCE:-alpaca}
       KILL_SWITCH: ${KILL_SWITCH:-0}
       ALPACA_API_KEY: ${ALPACA_API_KEY}
       ALPACA_API_SECRET: ${ALPACA_API_SECRET}
@@ -123,7 +124,10 @@ services:
       - "${APEX_DASHBOARD_BIND:-127.0.0.1:8000}:8000"
       - "127.0.0.1:9091:9091"
     volumes:
-      - apex_logs:/app/logs
+      # Bind mounts so logs + evidence survive `docker compose down -v` and
+      # are readable on the host without exec'ing into the container.
+      - ./data/logs:/app/logs
+      - ./evidence:/app/evidence
       - apex_models:/app/models_store
     healthcheck:
       test:
@@ -144,7 +148,7 @@ services:
   prometheus:
     image: prom/prometheus:latest
     container_name: apex-prometheus
-    restart: always
+    restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -157,6 +161,14 @@ services:
       - prometheus_data:/prometheus
     depends_on:
       - apex-trader
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q --spider http://127.0.0.1:9090/-/healthy || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     deploy:
       resources:
         limits:
@@ -168,20 +180,30 @@ services:
   grafana:
     image: grafana/grafana:latest
     container_name: apex-grafana
-    restart: always
+    restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_INSTALL_PLUGINS: ""
     ports:
-      - "3000:3000"
+      # Loopback only — Grafana dashboards are Phase 4. Reach it via SSH
+      # tunnel until then; nothing on :3000 is exposed to the internet.
+      - "127.0.0.1:3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
     depends_on:
       - prometheus
       - timescaledb
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q --spider http://127.0.0.1:3000/api/health || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       resources:
         limits:
@@ -190,13 +212,53 @@ services:
     networks:
       - apex
 
+  caddy:
+    image: caddy:2-alpine
+    container_name: apex-caddy
+    restart: unless-stopped
+    ports:
+      # The ONLY internet-facing ports of the stack (besides SSH).
+      - "443:443"     # FastAPI dashboard (TLS + basic auth + bearer token)
+      - "9443:9443"   # Prometheus UI    (TLS + basic auth)
+    environment:
+      # Public IP or domain of the host — becomes the TLS certificate subject.
+      APEX_DOMAIN: ${APEX_DOMAIN:-localhost}
+      CADDY_BASIC_AUTH_USER: ${CADDY_BASIC_AUTH_USER:-apex}
+      # bcrypt hash — generate with:
+      #   docker run --rm caddy:2-alpine caddy hash-password --plaintext 'PASSWORD'
+      CADDY_BASIC_AUTH_HASH: ${CADDY_BASIC_AUTH_HASH:?CADDY_BASIC_AUTH_HASH is required — never expose the dashboard without auth}
+      APEX_DASHBOARD_TOKEN: ${APEX_DASHBOARD_TOKEN:-}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      apex-trader:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q --spider http://127.0.0.1:2019/config/ || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    networks:
+      - apex
+
 volumes:
   redis_data:
   timescale_data:
   prometheus_data:
   grafana_data:
-  apex_logs:
   apex_models:
+  caddy_data:
+  caddy_config:
 
 networks:
   apex:

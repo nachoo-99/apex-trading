@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
 from config import get_settings
-from connectors import build_connector
+from connectors import ConnectorError, build_connector
 from connectors.dry_run import DryRunConnector
-from models import Order, OrderStatus, OrderType, Side
+from models import Order, OrderStatus, OrderType, Quote, Side
 
 
 def _market_order(symbol: str = "AAPL", side: Side = Side.BUY, qty: str = "10") -> Order:
@@ -194,3 +197,108 @@ async def test_get_equity_stays_positive_with_no_activity() -> None:
     assert snap.equity == Decimal("100000")
     assert snap.high_water_mark >= snap.equity
     assert snap.buying_power == Decimal("100000")
+
+
+# ---------------------------------------------------------------------------
+# Real-data delegation (DRY_RUN_DATA_SOURCE)
+# ---------------------------------------------------------------------------
+
+
+class _StubDataConnector:
+    """Market-data-only stub standing in for AlpacaConnector in tests."""
+
+    name = "stub_data"
+
+    def __init__(self, quotes: list[Quote], bars: list[str]) -> None:
+        self._quotes = quotes
+        self._bars = bars
+        self.disconnected = False
+        self.order_calls = 0
+
+    def stream_prices(self, symbols):  # noqa: ANN001, ANN201
+        async def _gen():  # noqa: ANN202
+            for q in self._quotes:
+                yield q
+
+        return _gen()
+
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[str]:
+        return self._bars
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+    async def place_order(self, order):  # noqa: ANN001, ANN201
+        self.order_calls += 1
+        raise AssertionError("orders must NEVER reach the data connector")
+
+
+def _quote(symbol: str, last: str | None, bid: str = "99", ask: str = "101") -> Quote:
+    return Quote(
+        symbol=symbol,
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+        last=Decimal(last) if last is not None else None,
+        timestamp=datetime.now(tz=UTC),
+    )
+
+
+async def test_data_connector_stream_updates_reference_prices() -> None:
+    stub = _StubDataConnector(quotes=[_quote("SPY", "500.25")], bars=[])
+    conn = DryRunConnector(data_connector=stub)  # type: ignore[arg-type]
+
+    stream = conn.stream_prices(["SPY"])
+    q = await stream.__anext__()
+
+    assert q.symbol == "SPY"
+    assert q.last == Decimal("500.25")
+    # Real quote becomes the simulated fill price.
+    assert conn._last_prices["SPY"] == Decimal("500.25")
+    filled = await conn.place_order(_market_order(symbol="SPY", qty="1"))
+    assert filled.average_fill_price == Decimal("500.25")
+
+
+async def test_data_connector_stream_falls_back_to_mid_when_no_last() -> None:
+    stub = _StubDataConnector(quotes=[_quote("QQQ", None, bid="99", ask="101")], bars=[])
+    conn = DryRunConnector(data_connector=stub)  # type: ignore[arg-type]
+
+    stream = conn.stream_prices(["QQQ"])
+    await stream.__anext__()
+
+    assert conn._last_prices["QQQ"] == Decimal("100")  # (99+101)/2
+
+
+async def test_historical_bars_delegate_to_data_connector() -> None:
+    stub = _StubDataConnector(quotes=[], bars=["bar1", "bar2"])
+    conn = DryRunConnector(data_connector=stub)  # type: ignore[arg-type]
+    bars = await conn.get_historical_bars("SPY", limit=2)
+    assert bars == ["bar1", "bar2"]
+
+    # Without a data connector the dry run has no history (synthetic mode).
+    assert await DryRunConnector().get_historical_bars("SPY") == []
+
+
+async def test_orders_never_touch_data_connector_and_disconnect_propagates() -> None:
+    stub = _StubDataConnector(quotes=[], bars=[])
+    conn = DryRunConnector(data_connector=stub)  # type: ignore[arg-type]
+    await conn.connect()
+    conn.set_reference_price("SPY", Decimal("500"))
+
+    await conn.place_order(_market_order(symbol="SPY", qty="1"))
+
+    assert stub.order_calls == 0  # fills are simulated in-memory
+    await conn.disconnect()
+    assert stub.disconnected is True
+
+
+def test_build_connector_rejects_unknown_data_source(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setenv("DRY_RUN_DATA_SOURCE", "bogus")
+    with pytest.raises(ConnectorError):
+        build_connector(get_settings(), mode="dry-run")
+
+
+def test_build_connector_synthetic_by_default(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.delenv("DRY_RUN_DATA_SOURCE", raising=False)
+    conn = build_connector(get_settings(), mode="dry-run")
+    assert isinstance(conn, DryRunConnector)
+    assert conn._data_connector is None

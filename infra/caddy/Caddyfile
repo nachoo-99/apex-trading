@@ -1,0 +1,45 @@
+# APEX TRADING — reverse proxy with TLS + basic auth.
+#
+# APEX_DOMAIN controls the certificate subject:
+#   - unset            → "localhost" (local testing)
+#   - VM public IP     → internal CA issues a cert with that IP SAN
+#                        (self-signed — the browser warns once; traffic is
+#                        still encrypted)
+#   - a real domain    → ALSO delete the `tls internal` lines below to get
+#                        automatic Let's Encrypt certificates
+#
+# Credentials come from the environment (.env on the host):
+#   CADDY_BASIC_AUTH_USER  — login name (default "apex")
+#   CADDY_BASIC_AUTH_HASH  — bcrypt hash; generate with:
+#     docker run --rm caddy:2-alpine caddy hash-password --plaintext 'YOUR_PASSWORD'
+#
+# Basic auth here is IN ADDITION to the APEX_DASHBOARD_TOKEN bearer token the
+# FastAPI app itself enforces — two independent layers.
+
+{
+	# Serve the default cert to clients that connect by bare IP (no SNI).
+	default_sni {$APEX_DOMAIN:localhost}
+}
+
+# --- FastAPI dashboard ------------------------------------------------------
+{$APEX_DOMAIN:localhost}:443 {
+	tls internal
+	basic_auth {
+		{$CADDY_BASIC_AUTH_USER} {$CADDY_BASIC_AUTH_HASH}
+	}
+	reverse_proxy apex-trader:8000 {
+		# Basic auth and the FastAPI bearer token share the Authorization
+		# header, so after basic auth passes, swap in the bearer token for
+		# the upstream. Direct (non-Caddy) access still requires the bearer.
+		header_up Authorization "Bearer {$APEX_DASHBOARD_TOKEN}"
+	}
+}
+
+# --- Prometheus (read-only metrics UI) --------------------------------------
+{$APEX_DOMAIN:localhost}:9443 {
+	tls internal
+	basic_auth {
+		{$CADDY_BASIC_AUTH_USER} {$CADDY_BASIC_AUTH_HASH}
+	}
+	reverse_proxy prometheus:9090
+}

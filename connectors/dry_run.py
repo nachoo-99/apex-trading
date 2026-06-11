@@ -21,6 +21,12 @@ Simulation rules
 * **Synthetic quotes** — :meth:`stream_prices` emits a gentle random walk per
   symbol so the feed → aggregator → strategy → execution pipeline produces
   real bars and signals during a demo.
+* **Real market data (optional)** — pass ``data_connector=`` (or set env
+  ``DRY_RUN_DATA_SOURCE=alpaca`` for :func:`connectors.build_connector`) to
+  source quotes and historical bars from a real market-data feed while order
+  execution stays 100% in-memory. Every streamed quote also updates the
+  reference price book, so simulated fills happen at real market prices.
+  Orders NEVER reach the data connector.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ import os
 import random
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import structlog
@@ -91,8 +97,10 @@ class DryRunConnector(BrokerConnector):
         starting_cash: Decimal | None = None,
         default_price: Decimal | None = None,
         tick_interval_seconds: float = 0.05,
+        data_connector: BrokerConnector | None = None,
     ) -> None:
         super().__init__()
+        self._data_connector = data_connector
         self._cash = starting_cash if starting_cash is not None else _env_decimal(
             "DRY_RUN_CASH", _DEFAULT_CASH
         )
@@ -113,9 +121,15 @@ class DryRunConnector(BrokerConnector):
             "dry_run.connected",
             starting_cash=str(self._cash),
             default_price=str(self._default_price),
+            data_source=self._data_connector.name if self._data_connector else "synthetic",
         )
 
     async def disconnect(self) -> None:
+        if self._data_connector is not None:
+            try:
+                await self._data_connector.disconnect()
+            except Exception as exc:
+                self._log.warning("dry_run.data_disconnect_failed", error=str(exc))
         self._connected = False
         self._log.info("dry_run.disconnected")
 
@@ -266,7 +280,40 @@ class DryRunConnector(BrokerConnector):
     # ---- market data ----------------------------------------------------
 
     def stream_prices(self, symbols: Sequence[str]) -> AsyncIterator[Quote]:
+        if self._data_connector is not None:
+            return _TappedQuoteStream(self, self._data_connector.stream_prices(symbols))
         return _SimQuoteStream(self, list(symbols), self._tick_interval)
+
+    async def get_historical_bars(self, symbol: str, limit: int = 60) -> list[Any]:
+        if self._data_connector is not None:
+            return await self._data_connector.get_historical_bars(symbol, limit=limit)
+        return []
+
+
+class _TappedQuoteStream:
+    """Pass-through over a real market-data stream that records last prices.
+
+    Each quote updates the dry-run reference-price book before being yielded,
+    so simulated fills execute at real market prices instead of the synthetic
+    default. The wrapped connector is used for DATA ONLY — orders never
+    touch it.
+    """
+
+    def __init__(self, connector: DryRunConnector, inner: AsyncIterator[Quote]) -> None:
+        self._connector = connector
+        self._inner = inner
+
+    def __aiter__(self) -> _TappedQuoteStream:
+        return self
+
+    async def __anext__(self) -> Quote:
+        quote = await self._inner.__anext__()
+        last = quote.last
+        if last is None or last <= 0:
+            last = (quote.bid + quote.ask) / 2
+        if last and last > 0:
+            self._connector.set_reference_price(quote.symbol, last)
+        return quote
 
 
 class _SimQuoteStream:

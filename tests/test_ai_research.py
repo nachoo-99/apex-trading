@@ -145,3 +145,20 @@ def test_forbidden_source_is_discarded() -> None:
     filtered = discard_forbidden_headlines((headline,))
     assert headline.source_type == SourceType.FORBIDDEN
     assert filtered == ()
+
+
+# ---------------------------------------------------------------------------
+# HTTP error redaction — API keys must never reach the logs
+# ---------------------------------------------------------------------------
+
+
+def test_http_error_redacts_credential_query_params() -> None:
+    from ai_research._http import _redact
+
+    url = "https://financialmodelingprep.com/stable/quote?symbol=QQQ&apikey=SECRET123"
+    assert "SECRET123" not in _redact(url)
+    assert "apikey=[REDACTED]" in _redact(url)
+    # Other credential shapes too; non-secret params survive.
+    redacted = _redact("https://x.test/a?token=t0k3n&api_key=k&symbol=SPY")
+    assert "t0k3n" not in redacted and "api_key=[REDACTED]" in redacted
+    assert "symbol=SPY" in redacted

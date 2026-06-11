@@ -37,6 +37,12 @@ def configure_logging(cfg: AppConfig) -> None:
         force=True,
     )
 
+    # HTTP client libraries log full request URLs at INFO, which leaks API
+    # keys passed as query params (e.g. FMP's ?apikey=...). Secrets must
+    # never reach the logs — keep these loggers at WARNING or above.
+    for noisy in ("httpx", "httpcore", "urllib3", "websockets.client"):
+        logging.getLogger(noisy).setLevel(max(level, logging.WARNING))
+
     processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
         structlog.processors.add_log_level,

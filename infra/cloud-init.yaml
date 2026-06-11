@@ -13,13 +13,18 @@
 #   4. Clones the repo (replace REPO_URL below with your fork).
 #   5. Copies .env.example to .env (you still need to SSH in and fill secrets).
 #   6. Enables the apex-trading systemd unit so the stack starts on every boot.
-#   7. Opens host firewall for ports 22/8000/3000 (Oracle's Security List is separate).
+#   7. Locks the host firewall down to 22 (SSH) + 443/9443 (Caddy TLS proxy),
+#      enables fail2ban for SSH, and installs the daily TimescaleDB backup
+#      cron. (Oracle's Security List is a separate, additional firewall.)
 #
 # Default OS image to pick: Canonical Ubuntu 22.04 for arm64.
 # ---------------------------------------------------------------------------
 
 package_update: true
 package_upgrade: true
+
+# SSH: public-key only — no passwords, ever.
+ssh_pwauth: false
 
 packages:
   - ca-certificates
@@ -30,6 +35,7 @@ packages:
   - jq
   - htop
   - unattended-upgrades
+  - fail2ban
 
 write_files:
   - path: /etc/docker/daemon.json
@@ -65,10 +71,24 @@ runcmd:
   - usermod -aG docker ubuntu
 
   # --- Firewall (host level — Oracle Security List is separate) ------------
+  # Only SSH + the TLS reverse proxy are reachable. DB/Redis/Grafana/raw
+  # dashboard ports stay on loopback.
+  - ufw default deny incoming
   - ufw allow 22/tcp
-  - ufw allow 8000/tcp
-  - ufw allow 3000/tcp
+  - ufw allow 443/tcp
+  - ufw allow 9443/tcp
   - ufw --force enable
+
+  # --- fail2ban: ban brute-force SSH attempts -------------------------------
+  - |
+    cat > /etc/fail2ban/jail.local <<'EOF'
+    [sshd]
+    enabled = true
+    maxretry = 5
+    findtime = 10m
+    bantime = 1h
+    EOF
+  - systemctl enable --now fail2ban
 
   # --- Fetch the project ---------------------------------------------------
   - git clone https://github.com/nachoo-99/apex-trading.git /opt/apex-trading || true
@@ -79,6 +99,15 @@ runcmd:
       chown ubuntu:ubuntu /opt/apex-trading/.env
       chmod 600 /opt/apex-trading/.env
     fi
+
+  # --- Daily TimescaleDB backup (04:15 UTC, 14-day retention) ---------------
+  - chmod +x /opt/apex-trading/scripts/backup_timescale.sh /opt/apex-trading/scripts/restore_check.sh
+  - |
+    cat > /etc/cron.d/apex-backup <<'EOF'
+    15 4 * * * ubuntu /opt/apex-trading/scripts/backup_timescale.sh >> /opt/apex-trading/backups/backup.log 2>&1
+    EOF
+  - mkdir -p /opt/apex-trading/backups
+  - chown ubuntu:ubuntu /opt/apex-trading/backups
 
   # --- Install the systemd unit (auto-start on every VM boot) --------------
   - cp /opt/apex-trading/infra/systemd/apex-trading.service /etc/systemd/system/
@@ -92,9 +121,11 @@ final_message: |
   ==============================================================
    Next steps (SSH in as ubuntu@<public-ip>):
      1. cd /opt/apex-trading
-     2. nano .env              # fill Alpaca keys + strong passwords
+     2. nano .env              # Alpaca PAPER keys, DRY_RUN=1, passwords,
+                               # APEX_DASHBOARD_TOKEN, CADDY_BASIC_AUTH_HASH
      3. sudo systemctl enable --now apex-trading
-     4. docker compose ps
-     5. curl http://localhost:8000/health
-     6. Grafana → http://<public-ip>:3000
+     4. docker compose ps      # 6 containers Up (healthy)
+     5. curl http://localhost:8000/status | jq .connector   # "dry_run"
+     6. Dashboard → https://<public-ip>/  (basic auth + bearer token)
+        Prometheus → https://<public-ip>:9443/
   ==============================================================
