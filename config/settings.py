@@ -171,6 +171,8 @@ class LearningRegimeConfig(_Frozen):
     adx_trending_threshold: Decimal = Decimal("25")
     adx_ranging_threshold: Decimal = Decimal("20")
     atr_volatile_z_threshold: Decimal = Decimal("2.0")
+    # The HMM ignores the thresholds above; see learning/regime.py.
+    use_hmm: bool = False
 
 
 class LearningConfig(_Frozen):
