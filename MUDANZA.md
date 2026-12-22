@@ -12,7 +12,7 @@ Corre en simulación (`DRY_RUN=1`). La cuenta de Azure para estudiantes no es pa
 
 El endpoint es `t3.storage.dev`.
 
-También sirve [Backblaze B2](https://www.backblaze.com/cloud-storage), gratis hasta 10 GB: bucket privado y una clave de lectura y escritura solo para ese bucket, con *Allow List All Bucket Names* tildado. El endpoint figura en el bucket, por ejemplo `s3.us-east-005.backblazeb2.com`. El *keyID* va donde pide el *Access Key ID* y la *applicationKey* donde pide el *Secret Access Key*.
+También sirve [Backblaze B2](https://www.backblaze.com/cloud-storage), gratis hasta 10 GB: bucket privado, con nombre en minúsculas, y una clave de lectura y escritura solo para ese bucket, con *Allow List All Bucket Names* tildado. La clave maestra (*Master Application Key*) no sirve. El endpoint figura en el bucket, por ejemplo `s3.us-east-005.backblazeb2.com`. El *keyID* va donde pide el *Access Key ID* y la *applicationKey* donde pide el *Secret Access Key*.
 
 Se puede dejar para después: en la instalación apretá Enter cuando pida el endpoint. Para sumarlo, dentro de la VM corré `cd /opt/apex-trading && sudo git pull && sudo bash scripts/install.sh`. Hasta entonces no hay ninguna copia.
 

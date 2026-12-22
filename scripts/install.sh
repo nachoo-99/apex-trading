@@ -24,13 +24,18 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 # ask VAR "question" [secret]
+# A secret is visible while it is pasted, so it can be checked. Enter then
+# replaces it with its two ends, so it isn't left in screenshots.
 ask() {
-    local answer
-    if [ "${3:-}" = secret ]; then
-        read -r -s -p "$2: " answer </dev/tty
-        echo "[${#answer} caracteres]"
-    else
-        read -r -p "$2: " answer </dev/tty
+    local answer cols rows shown
+    read -r -p "$2: " answer </dev/tty
+    if [ "${3:-}" = secret ] && [ -n "$answer" ]; then
+        shown="${#answer} caracteres"
+        [ "${#answer}" -lt 16 ] || shown="${answer:0:3}...${answer: -3}, $shown"
+        cols="$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2)"
+        [ "${cols:-0}" -gt 0 ] || cols=80
+        rows=$(((${#2} + 2 + ${#answer} - 1) / cols + 1))
+        printf '\033[%dA\033[J%s: [%s]\n' "$rows" "$2" "$shown" >/dev/tty
     fi
     printf -v "$1" '%s' "$answer"
 }
@@ -66,7 +71,7 @@ check_alpaca() {
             set_env ALPACA_API_SECRET ""
             return
         fi
-        ask alpaca_secret "API secret de Alpaca (no se ve al pegarla)" secret
+        ask alpaca_secret "API secret de Alpaca" secret
         set_env ALPACA_API_KEY "$alpaca_key"
         set_env ALPACA_API_SECRET "$alpaca_secret"
     done
@@ -131,25 +136,27 @@ fi
 if [ ! -f "$BACKUP_ENV" ] && { [ -n "$endpoint" ] || [ "$MODE" = restore ]; }; then
     endpoint="${endpoint#https://}"
     endpoint="${endpoint%/}"
-    ask bucket "Nombre del bucket"
-    ask key_id "Access Key ID"
-    ask app_key "Secret Access Key (no se ve al pegarla)" secret
+    while true; do
+        ask bucket "Nombre del bucket"
+        # S3 only takes lower-case names; Backblaze's website allows others.
+        [[ "$bucket" =~ [^a-z0-9-] ]] || break
+        echo "Ese nombre no sirve: solo minúsculas, números y guiones. Creá otro bucket."
+    done
+    while true; do
+        ask key_id "Access Key ID (en Backblaze: keyID)"
+        # Backblaze's master key ID has 12 characters and S3 doesn't accept it.
+        [[ "$endpoint" == *backblazeb2.com && ${#key_id} -eq 12 ]] || break
+        echo "Esa es la clave maestra de Backblaze, que no sirve para esto."
+        echo "En Application Keys, usá 'Add a New Application Key' y pegá el keyID nuevo."
+    done
+    ask app_key "Secret Access Key (en Backblaze: applicationKey)" secret
     [ -n "$endpoint" ] && [ -n "$bucket" ] && [ -n "$key_id" ] && [ -n "$app_key" ] || die "faltan datos del backup"
     if [ "$MODE" = restore ]; then
-        ask password "Contraseña de los backups (no se ve al pegarla)" secret
+        ask password "Contraseña de los backups" secret
         [ -n "$password" ] || die "sin esa contraseña no se pueden abrir los backups"
     else
         password="$(openssl rand -hex 24)"
-        cat <<MSG
-
-  CONTRASEÑA DE LOS BACKUPS:  $password
-
-  Guardala ahora en tu gestor de contraseñas, junto con el endpoint, el
-  bucket, el Access Key ID y el Secret Access Key. Sin ella nadie puede abrir los backups, vos tampoco.
-
-MSG
-        ask ok "Escribí GUARDADA para seguir"
-        [ "$ok" = GUARDADA ] || die "volvé a correrlo cuando puedas guardarla"
+        new_password=1
     fi
     (
         umask 077
@@ -184,8 +191,24 @@ elif [ "$MODE" = restore ]; then
 elif ! restic cat config >/dev/null 2>&1; then
     restic init || {
         rm -f "$BACKUP_ENV"
-        die "no pude crear el depósito de backups: revisá endpoint, bucket y claves"
+        die "no pude crear el depósito de backups: revisá endpoint, bucket y claves. Con Backblaze, la clave necesita lectura y escritura, y 'Allow List All Bucket Names' tildado"
     }
+fi
+# Only now is the password worth saving: the repository exists.
+if [ -n "${new_password:-}" ]; then
+    cat <<MSG
+
+  El depósito de backups quedó creado.
+
+  CONTRASEÑA DE LOS BACKUPS:  $password
+
+  Guardala ahora en tu gestor de contraseñas, junto con el endpoint, el
+  bucket, el Access Key ID y el Secret Access Key. Sin ella nadie puede abrir
+  los backups, vos tampoco. No la mandes en capturas ni la pegues en un chat.
+
+MSG
+    ok=""
+    while [ "$ok" != GUARDADA ]; do ask ok "Escribí GUARDADA para seguir"; done
 fi
 
 # --- Settings and data ------------------------------------------------------
@@ -199,7 +222,7 @@ elif [ ! -f .env ]; then
     set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
     set_env APEX_DASHBOARD_TOKEN "$(openssl rand -hex 32)"
     ask alpaca_key "API key de Alpaca PAPER"
-    ask alpaca_secret "API secret de Alpaca (no se ve al pegarla)" secret
+    ask alpaca_secret "API secret de Alpaca" secret
     set_env ALPACA_API_KEY "$alpaca_key"
     set_env ALPACA_API_SECRET "$alpaca_secret"
     ask tg_token "Token del bot de Telegram (Enter para omitir)" secret
