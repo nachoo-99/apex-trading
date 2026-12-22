@@ -18,7 +18,8 @@ Rules (config-driven via :class:`config.RiskRules`)
 6. **cooldown_after_loss_minutes** — after a loss, no new entries for N
    minutes on *that symbol*.
 
-Rules 3 and 5 escalate to the global :class:`RiskCircuitBreaker`. Rules 1,
+Rules 3 and 5 escalate to the global :class:`RiskCircuitBreaker`; they stop
+new entries, while exits still go through. Rules 1,
 2, 4, 6 are soft rejections — the signal is dropped but trading continues.
 """
 
@@ -53,6 +54,13 @@ if TYPE_CHECKING:
     from config import RiskConfig
 
 logger = structlog.get_logger(__name__)
+
+# These trips mean "stop taking risk", so closing a position stays allowed.
+# Any other trip (drift, panic, ...) blocks exits too: the position data can't
+# be trusted or an operator wants everything halted.
+_EXITS_ALLOWED_WHEN_TRIPPED = frozenset(
+    {RiskTripReason.CONSECUTIVE_LOSSES, RiskTripReason.MAX_DRAWDOWN}
+)
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +129,8 @@ class RiskEngine:
         # symbol -> datetime the cooldown expires
         self._cooldown_until: dict[str, datetime] = {}
         self._state_lock = threading.Lock()
+        # Without this, one loss after a manual reset would trip it again.
+        self._breaker.on_reset(self.reset_loss_streak)
 
     # ---- public surface -------------------------------------------------
 
@@ -159,9 +169,16 @@ class RiskEngine:
         """
         rejections: list[RiskRejection] = []
 
-        # Rule 0 (pre-check): breaker must be ARMED.
-        if self._breaker.is_tripped:
-            last = self._breaker.last_event
+        is_entry = signal.action in {SignalAction.ENTER_LONG, SignalAction.ENTER_SHORT}
+
+        # Rule 0 (pre-check): breaker must be ARMED, except to close a position.
+        last = self._breaker.last_event
+        exit_allowed = (
+            not is_entry
+            and last is not None
+            and last.reason in _EXITS_ALLOWED_WHEN_TRIPPED
+        )
+        if self._breaker.is_tripped and not exit_allowed:
             rej = RiskRejection(
                 rule="circuit_breaker",
                 message=f"breaker TRIPPED: {last.reason if last else 'unknown'}",
@@ -185,23 +202,23 @@ class RiskEngine:
                 f"drawdown {account.drawdown_pct:.2%} exceeds cap "
                 f"{self._rules.max_drawdown_pct:.2%}"
             )
-            self._breaker.trip_nowait(
-                RiskTripReason.MAX_DRAWDOWN,
-                message,
-                details={
-                    "equity": str(account.equity),
-                    "hwm": str(account.high_water_mark),
-                },
-            )
-            return RiskDecision.reject(
-                RiskRejection(rule="max_drawdown_pct", message=message),
-                tripped=True,
-            )
+            if self._breaker.is_armed:
+                self._breaker.trip_nowait(
+                    RiskTripReason.MAX_DRAWDOWN,
+                    message,
+                    details={
+                        "equity": str(account.equity),
+                        "hwm": str(account.high_water_mark),
+                    },
+                )
+            if is_entry:
+                return RiskDecision.reject(
+                    RiskRejection(rule="max_drawdown_pct", message=message),
+                    tripped=True,
+                )
 
         # Exits are allowed even during cooldown — only entries get checked
         # against cooldown and position caps.
-        is_entry = signal.action in {SignalAction.ENTER_LONG, SignalAction.ENTER_SHORT}
-
         if is_entry:
             # Rule 6 — cooldown after loss.
             with self._state_lock:

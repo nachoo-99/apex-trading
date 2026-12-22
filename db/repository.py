@@ -26,6 +26,7 @@ import structlog
 
 from models import (
     Fill,
+    MarketRegime,
     Order,
     OrderStatus,
     OrderType,
@@ -143,10 +144,31 @@ class Repository:
                 signal.generated_at,
             )
 
+    async def get_signal(self, signal_id: UUID) -> Signal | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow("SELECT * FROM signals WHERE id = $1", signal_id)
+        return _row_to_signal(row) if row else None
+
     # ---- orders ---------------------------------------------------------
 
     async def upsert_order(self, order: Order) -> None:
         """Idempotent by ``client_order_id`` (fault-tolerance rule 3)."""
+        async with self._conn() as conn:
+            await self._write_order(conn, order)
+
+    async def record_fill(self, order: Order, trades: list[Trade]) -> None:
+        """Store a filled order and the trades it opened or closed, atomically.
+
+        Either everything lands or nothing does, so the fill poller can retry
+        a failed write while the order row is still open.
+        """
+        async with self._conn() as conn, conn.transaction():
+            await self._write_order(conn, order)
+            for trade in trades:
+                await self._write_trade(conn, trade)
+
+    @staticmethod
+    async def _write_order(conn: Any, order: Order) -> None:
         sql = """
         INSERT INTO orders (
             id, client_order_id, broker_order_id, signal_id,
@@ -169,28 +191,27 @@ class Repository:
             filled_at          = EXCLUDED.filled_at,
             updated_at         = EXCLUDED.updated_at
         """
-        async with self._conn() as conn:
-            await conn.execute(
-                sql,
-                order.id,
-                order.client_order_id,
-                order.broker_order_id,
-                order.signal_id,
-                order.symbol,
-                order.side.value,
-                order.order_type.value,
-                order.quantity,
-                order.limit_price,
-                order.stop_price,
-                order.time_in_force.value,
-                order.status.value,
-                order.filled_quantity,
-                order.average_fill_price,
-                order.submitted_at,
-                order.filled_at,
-                order.created_at,
-                order.updated_at,
-            )
+        await conn.execute(
+            sql,
+            order.id,
+            order.client_order_id,
+            order.broker_order_id,
+            order.signal_id,
+            order.symbol,
+            order.side.value,
+            order.order_type.value,
+            order.quantity,
+            order.limit_price,
+            order.stop_price,
+            order.time_in_force.value,
+            order.status.value,
+            order.filled_quantity,
+            order.average_fill_price,
+            order.submitted_at,
+            order.filled_at,
+            order.created_at,
+            order.updated_at,
+        )
 
     async def get_order_by_client_id(self, client_order_id: UUID) -> Order | None:
         sql = "SELECT * FROM orders WHERE client_order_id = $1"
@@ -203,6 +224,17 @@ class Repository:
         SELECT * FROM orders
          WHERE status IN ('pending','submitted','partially_filled')
          ORDER BY created_at
+        """
+        async with self._conn() as conn:
+            rows = await conn.fetch(sql)
+        return [_row_to_order(r) for r in rows]
+
+    async def get_simulated_fills(self) -> list[Order]:
+        """Every order filled by the dry-run simulator, oldest first."""
+        sql = """
+        SELECT * FROM orders
+         WHERE broker_order_id LIKE 'dry-%' AND filled_quantity > 0
+         ORDER BY filled_at, created_at
         """
         async with self._conn() as conn:
             rows = await conn.fetch(sql)
@@ -278,6 +310,11 @@ class Repository:
     # ---- trades ---------------------------------------------------------
 
     async def upsert_trade(self, trade: Trade) -> None:
+        async with self._conn() as conn:
+            await self._write_trade(conn, trade)
+
+    @staticmethod
+    async def _write_trade(conn: Any, trade: Trade) -> None:
         sql = """
         INSERT INTO trades (
             id, signal_id, strategy_id, symbol, side,
@@ -288,6 +325,7 @@ class Repository:
         VALUES ($1,$2,$3,$4,$5::order_side,$6,$7,$8,$9,
                 $10,$11,$12,$13,$14,$15::trade_status,$16::jsonb)
         ON CONFLICT (id) DO UPDATE SET
+            entry_quantity = EXCLUDED.entry_quantity,
             exit_price     = EXCLUDED.exit_price,
             exit_order_id  = EXCLUDED.exit_order_id,
             exit_time      = EXCLUDED.exit_time,
@@ -296,26 +334,38 @@ class Repository:
             status         = EXCLUDED.status,
             features       = EXCLUDED.features
         """
+        await conn.execute(
+            sql,
+            trade.id,
+            trade.signal_id,
+            trade.strategy_id,
+            trade.symbol,
+            trade.side.value,
+            trade.entry_price,
+            trade.entry_quantity,
+            trade.entry_order_id,
+            trade.entry_time,
+            trade.exit_price,
+            trade.exit_order_id,
+            trade.exit_time,
+            trade.realized_pnl,
+            trade.commission,
+            trade.status.value,
+            json.dumps(trade.features),
+        )
+
+    async def get_open_trades(self, *, simulated: bool) -> list[Trade]:
+        """Open trades of the simulator, or of the real broker, never both."""
+        sql = """
+        SELECT t.* FROM trades t
+          JOIN orders o ON o.id = t.entry_order_id
+         WHERE t.status = 'open'
+           AND (COALESCE(o.broker_order_id, '') LIKE 'dry-%') = $1
+         ORDER BY t.entry_time
+        """
         async with self._conn() as conn:
-            await conn.execute(
-                sql,
-                trade.id,
-                trade.signal_id,
-                trade.strategy_id,
-                trade.symbol,
-                trade.side.value,
-                trade.entry_price,
-                trade.entry_quantity,
-                trade.entry_order_id,
-                trade.entry_time,
-                trade.exit_price,
-                trade.exit_order_id,
-                trade.exit_time,
-                trade.realized_pnl,
-                trade.commission,
-                trade.status.value,
-                json.dumps(trade.features),
-            )
+            rows = await conn.fetch(sql, simulated)
+        return [_row_to_trade(r) for r in rows]
 
     async def count_closed_trades(self, strategy_id: str) -> int:
         sql = (
@@ -485,6 +535,50 @@ def _row_to_position(row: Any) -> Position:
     )
 
 
+def _row_to_signal(row: Any) -> Signal:
+    return Signal(
+        id=row["id"],
+        strategy_id=row["strategy_id"],
+        symbol=row["symbol"],
+        action=SignalAction(row["action"]),
+        confidence=row["confidence"],
+        target_price=_opt_decimal(row["target_price"]),
+        stop_loss=_opt_decimal(row["stop_loss"]),
+        take_profit=_opt_decimal(row["take_profit"]),
+        quantity_hint=_opt_decimal(row["quantity_hint"]),
+        features=_json_dict(row["features"]),
+        regime=MarketRegime(row["regime"]),
+        metadata=_json_dict(row["metadata"]),
+        generated_at=row["generated_at"],
+    )
+
+
+def _row_to_trade(row: Any) -> Trade:
+    return Trade(
+        id=row["id"],
+        signal_id=row["signal_id"],
+        strategy_id=row["strategy_id"],
+        symbol=row["symbol"],
+        side=Side(row["side"]),
+        entry_price=_to_decimal(row["entry_price"]),
+        entry_quantity=_to_decimal(row["entry_quantity"]),
+        entry_order_id=row["entry_order_id"],
+        entry_time=row["entry_time"],
+        exit_price=_opt_decimal(row["exit_price"]),
+        exit_order_id=row["exit_order_id"],
+        exit_time=row["exit_time"],
+        realized_pnl=_opt_decimal(row["realized_pnl"]),
+        commission=_to_decimal(row["commission"]),
+        status=TradeStatus(row["status"]),
+        features=_json_dict(row["features"]),
+    )
+
+
+def _json_dict(value: Any) -> dict[str, Any]:
+    """asyncpg returns JSONB as text unless a codec is registered."""
+    return json.loads(value) if isinstance(value, str) else dict(value or {})
+
+
 def _to_decimal(value: Any) -> Decimal:
     if isinstance(value, Decimal):
         return value
@@ -496,6 +590,3 @@ def _opt_decimal(value: Any) -> Decimal | None:
         return None
     return _to_decimal(value)
 
-
-# Keep enum imports referenced so linters don't drop them.
-_ = (SignalAction, TradeStatus)

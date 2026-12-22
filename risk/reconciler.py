@@ -194,10 +194,12 @@ class PositionReconciler:
             raise
 
     async def _tick(self) -> None:
+        if self._ledger is None:
+            # Nothing to compare against. Without this, every open position
+            # would look like drift and trip the breaker when the DB is down.
+            return
         broker_positions = await self._connector.get_positions()
-        ledger_positions = (
-            await self._ledger.get_open_positions() if self._ledger else []
-        )
+        ledger_positions = await self._ledger.get_open_positions()
         report = self._diff(broker_positions, ledger_positions)
         self._last_report = report
 

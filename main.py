@@ -34,6 +34,7 @@ from api import DashboardState, run_dashboard
 from api.app import WebSocketHub
 from config import Settings, get_settings
 from connectors import BrokerConnector, ConnectorError, build_connector
+from connectors.dry_run import DryRunConnector
 from execution import ExecutionEngine
 from feeds import MarketDataFeed, OHLCVAggregator  # noqa: F401  (re-export proof)
 from feeds.aggregator import Bar
@@ -196,6 +197,10 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
 
     # -- Repo + reconciler -------------------------------------------------
     repo = await _maybe_build_repo(settings)
+    if repo is not None and isinstance(connector, DryRunConnector):
+        # The simulator lives in memory. Rebuild it before the reconciler runs,
+        # or the empty book would wipe the stored positions.
+        await connector.restore(await repo.get_simulated_fills())
     reconciler = PositionReconciler(
         connector,
         ledger=repo,
@@ -296,6 +301,9 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
         dry_run=settings.dry_run or args.mode == "dry-run",
         account_cache_ttl_seconds=settings.monitoring.account_cache_ttl_seconds,
     )
+
+    # Open trades must be known before any recovered fill is matched to them.
+    await exec_engine.load_open_trades()
 
     # Replay PENDING orders left over from a prior crash — must run after
     # the execution engine is built but before we accept new signals.

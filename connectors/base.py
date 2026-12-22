@@ -165,6 +165,8 @@ class BrokerConnector(ABC):
     """
 
     name: str
+    # True only when orders are filled in memory and can't reach a real broker.
+    simulated: bool = False
 
     def __init__(
         self,
