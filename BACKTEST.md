@@ -88,13 +88,56 @@ python scripts/download_daily_bars.py --out daily $(python -m scripts.backtest_d
 python -m scripts.backtest_daily --data daily   # --only 13 14 para algunas
 ```
 
-## Por qué no usamos un repositorio de backtesting
+## Búsqueda amplia con vectorbt: 3.250 combinaciones, ninguna pasa (22/12/2026)
 
-Chan recomienda que el backtest y el bot sean el mismo programa. Así el backtest no puede mirar el futuro ni opera distinto que el bot. Acá ya es así: las estrategias, el riesgo, los stops y la ejecución son los del bot, y solo cambian los precios y el reloj.
+`scripts/backtest_sweep.py` usa vectorbt para probar miles de reglas de una vez: 14 familias (cruces de medias, canales, impulso, RSI, bandas, MACD, rachas, cierre en el rango, cambio de mes y cuatro rankings), con distintos parámetros, con y sin filtro de tendencia y con y sin venta en corto.
 
-Con NautilusTrader, zipline-reloaded o LEAN habría que escribir las estrategias de nuevo en cada plataforma, o pasar todo el bot a ella. Lo primero rompe esa regla. Lo segundo solo tendría sentido con una estrategia que gane.
+La búsqueda no carga los últimos años. Las 10 mejores, una por familia y mercado, se examinan una sola vez en esos años.
 
-Sí usamos uno como control: `tests/test_backtest_crosscheck.py` escribe momentum otra vez desde sus reglas y la opera con [vectorbt](https://github.com/polakowa/vectorbt). Los trades y sus resultados coinciden. Corre en cada pull request.
+| Mercado | Combinaciones | Búsqueda | Años reservados | Mejor t | p de la mejor contra el azar |
+|---|---|---|---|---|---|
+| 10 fondos diversos | 926 | 2007 a 2019 | 2020 a 2026 | 3,84 | 0,003 |
+| 30 fondos de sectores y países | 926 | 2004 a 2019 | 2020 a 2026 | 2,79 | 0,14 |
+| 317 acciones | 926 | 2005 a 2019 | 2020 a 2026 | 2,88 | 0,14 |
+| 15 monedas | 472 | 2018 a 2021 | 2022 a 2026 | 2,81 | 0,49 |
+
+La t mide lo que la regla gana aparte del mercado. Una t de 2,8 parece excelente para una regla sola, y es lo normal en la mejor de 926 inútiles: por eso importa la última columna.
+
+| Finalista | t en la búsqueda | t en los años reservados | p | Por año | Caída | Esperar, por año |
+|---|---|---|---|---|---|---|
+| Fondos: el menos volátil | 3,84 | -1,25 | 0,93 | +0,1% | 9,7% | +7,3% |
+| Acciones: las que más subieron en 60 días | 2,88 | 0,84 | 0,20 | +14,9% | 27,7% | +15,0% |
+| Monedas: la menos volátil | 2,81 | 0,68 | 0,25 | +13,0% | 39,0% | -6,7% |
+| Sectores y países: vuelta de 5 días | 2,79 | -0,29 | 0,61 | +0,6% | 21,3% | +11,2% |
+| Acciones: RSI de 2 días | 2,70 | 1,28 | 0,10 | +5,0% | 7,3% | +15,0% |
+| Sectores y países: RSI de 2 días | 2,67 | 0,34 | 0,37 | +3,7% | 9,5% | +11,2% |
+| Acciones: cierre en el rango del día | 2,64 | 1,61 | 0,054 | +5,8% | 11,3% | +15,0% |
+| Monedas: cambio de mes | 2,64 | -0,06 | 0,52 | +3,0% | 26,5% | -6,7% |
+| Acciones: vuelta de 5 días | 2,62 | 1,55 | 0,071 | +5,2% | 14,6% | +15,0% |
+| Acciones: bandas de 10 días | 2,60 | 0,22 | 0,41 | +5,0% | 14,8% | +15,0% |
+
+El límite es 0,001 (0,01 dividido 10 finalistas). La más convincente de la búsqueda, el fondo menos volátil, perdió contra el mercado en los años reservados: casi siempre eran bonos, que venían de años muy buenos.
+
+**Límites.** Los años reservados no son del todo nuevos: ya se habían usado para probar las reglas de Chan, aunque no estas. No hay que volver a usarlos para elegir. En acciones siguen faltando las empresas que desaparecieron. La p de las monedas es poco precisa, porque hay reglas que casi no operan.
+
+```bash
+uv sync --extra backtest
+python -m scripts.backtest_sweep search --data daily --out finalists.json
+python -m scripts.backtest_sweep exam --data daily --finalists finalists.json
+```
+
+## Qué hace cada herramienta
+
+vectorbt es el embudo: prueba miles de ideas en minutos. Lo que sobreviva se escribe como estrategia del bot y pasa por nuestra simulación, que usa el mismo código que opera. Así se cumple la regla de Chan de que el backtest y el bot sean el mismo programa. Además, `tests/test_backtest_crosscheck.py` compara los dos y tienen que coincidir.
+
+Comparación al 22/12/2026, según PyPI y sus páginas:
+
+| Repositorio | Última versión | Licencia | Por qué sí o no |
+|---|---|---|---|
+| **vectorbt** | 1.2.2, noviembre de 2026 | Apache 2.0 con Commons Clause: no se puede vender | Elegido. Prueba miles de combinaciones juntas y ya lo usábamos como control |
+| NautilusTrader | 1.231.0, agosto de 2026 | LGPL | El más completo para operar, con Binance e Interactive Brokers. Habría que reescribir el bot entero |
+| LEAN (QuantConnect) | CLI 1.0.237, diciembre de 2026 | Apache 2.0 | Muy probado, pero es otra plataforma, sobre .NET y Docker, con las estrategias reescritas |
+| Qlib (Microsoft) | 0.9.7, agosto de 2025 | MIT | Sirve para modelos de aprendizaje, no para operar. Sin versiones nuevas hace más de un año |
 
 ## El capítulo 1, punto por punto
 
