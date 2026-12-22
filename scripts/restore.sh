@@ -48,4 +48,9 @@ psql_db -d "$db" -c "SELECT timescaledb_post_restore()" -c "ANALYZE" >/dev/null
 compose create --build apex-trader
 docker cp -q "$data/models_store/." apex-trader:/app/models_store/
 
+if [ -f "$data/cerebro.json" ]; then
+    install -D -m 600 "$data/cerebro.json" /var/lib/apex-cerebro/estado.json
+    echo "Para volver a prender el cerebro: sudo bash $APEX_DIR/scripts/cerebro.sh instalar"
+fi
+
 echo "Restaurado del $(date -r "$data/db.dump" '+%F %T'): $(psql_db -d "$db" -c 'SELECT count(*) FROM orders') órdenes, $(psql_db -d "$db" -c 'SELECT count(*) FROM trades') trades."

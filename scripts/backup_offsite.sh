@@ -54,6 +54,10 @@ rm -f "$STAGE/pg_dump.log"
 [ -s "$STAGE/db.dump" ]
 docker cp -q apex-trader:/app/models_store "$STAGE/models_store" 2>/dev/null || mkdir -p "$STAGE/models_store"
 cp .env "$STAGE/env"
+# The passive split's simulation, if it is installed (scripts/cerebro.sh).
+if [ -f /var/lib/apex-cerebro/estado.json ]; then
+    cp /var/lib/apex-cerebro/estado.json "$STAGE/cerebro.json"
+fi
 docker inspect apex-timescaledb --format '{{.Config.Image}}' > "$STAGE/timescale_image"
 git rev-parse HEAD > "$STAGE/commit"
 
