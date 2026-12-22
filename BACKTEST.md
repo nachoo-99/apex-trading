@@ -30,7 +30,19 @@ BTC, ETH y SOL contra USDT, de enero de 2025 a noviembre de 2026, sin ventas en 
 
 El modelo se activa igual, porque el bot le pide 55% de precisión. Con tan pocos trades ganadores, contestar siempre "pierde" acierta entre el 77% y el 87%, más que el modelo.
 
-**Qué no dice esta prueba.** No cubre acciones, donde el costo es mucho menor y el bot puede vender en corto. Para eso faltan los precios de Alpaca.
+## Acciones: una pista con velas de una hora, sin confirmar
+
+AAPL, MSFT, SPY, NVDA, TTWO y QQQ con precios de Yahoo, ventas en corto y un costo supuesto de 2 bps por compra o venta. Es un adelanto: Yahoo da un mes de velas de 1 minuto y dos años de velas de una hora.
+
+| Velas | Desde | Resultado del bot | Trades |
+|---|---|---|---|
+| 1 minuto | 23 nov 2026 | -0,7% | 213 |
+| 5 minutos | fines de oct 2026 | -0,7% | 148 |
+| 1 hora | ene 2025 | +6,0% | 217 |
+
+Con velas de una hora el bot termina arriba en los cuatro semestres. Comprar y esperar dio 18,2%, con toda la plata invertida. Son 217 trades y el intervalo de 95% del resultado medio va de -8 a +121 bps: incluye el cero, así que puede ser suerte. Además es la mejor de varias combinaciones probadas, y eso infla el resultado.
+
+Falta repetirlo con dos años de precios por minuto de Alpaca.
 
 ## Cómo correrla
 
