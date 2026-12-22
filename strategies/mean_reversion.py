@@ -11,8 +11,8 @@ Exit rules:
 * Short held and close crosses back below ``bollinger_middle - atr*tp_mult`` → EXIT_SHORT.
 
 Mean-reversion thrives in ranging markets. Hard gate: in TRENDING regimes the
-strategy is completely silent — momentum dominates and mean-reversion generates
-false signals. The TP target is set beyond the Bollinger midline by 0.5×ATR to
+strategy opens nothing — momentum dominates and mean-reversion generates false
+signals. Exits are never gated: a position must be closable in any regime. The TP target is set beyond the Bollinger midline by 0.5×ATR to
 improve the realized R:R from ~0.7:1 to ~1.1:1.
 """
 
@@ -55,10 +55,6 @@ class MeanReversionStrategy(BaseStrategy):
         values: FeatureValues,
         regime: MarketRegime,
     ) -> list[Signal]:
-        # Hard regime gate: mean reversion produces false signals in trending markets.
-        if regime == MarketRegime.TRENDING:
-            return []
-
         if (
             values.bollinger_upper is None
             or values.bollinger_lower is None
@@ -74,6 +70,9 @@ class MeanReversionStrategy(BaseStrategy):
         conf = _confidence(regime)
 
         if self.state.is_flat(bar.symbol):
+            # Hard regime gate, entries only: false signals in trending markets.
+            if regime == MarketRegime.TRENDING:
+                return []
             if close <= values.bollinger_lower and values.rsi <= self._rsi_oversold:
                 signals.append(self._entry(bar, values, SignalAction.ENTER_LONG, conf, tp_offset))
                 self.state.set(bar.symbol, Side.BUY)

@@ -68,6 +68,7 @@ class _SymbolState:
     lows: deque[Decimal] = field(default_factory=lambda: deque(maxlen=200))
     ema_fast: Decimal | None = None
     ema_slow: Decimal | None = None
+    # Sized by the window: the averages run over the whole buffer.
     gains: deque[Decimal] = field(default_factory=lambda: deque(maxlen=14))
     losses: deque[Decimal] = field(default_factory=lambda: deque(maxlen=14))
     trs: deque[Decimal] = field(default_factory=lambda: deque(maxlen=14))
@@ -108,7 +109,12 @@ class FeatureWindow:
     # ------------------------------------------------------------------
 
     def update(self, bar: Bar) -> FeatureValues:
-        st = self._state.setdefault(bar.symbol, _SymbolState())
+        st = self._state.get(bar.symbol)
+        if st is None:
+            st = self._state[bar.symbol] = _SymbolState(
+                gains=deque(maxlen=self._rsi_period),
+                losses=deque(maxlen=self._rsi_period),
+            )
         close = bar.close
         high = bar.high
         low = bar.low

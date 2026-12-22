@@ -8,8 +8,9 @@ Entry rules (long-only by default, can be flipped to short via params):
 Stops / targets are expressed as ATR multiples so the risk engine can
 compute position-specific stop-loss / take-profit prices.
 
-Hard gate: in ``RANGING`` regimes the strategy is completely silent — momentum
-signals in sideways markets produce whipsaws. Mean-reversion dominates instead.
+Hard gate: in ``RANGING`` regimes the strategy opens nothing — momentum entries
+in sideways markets produce whipsaws. Mean-reversion dominates instead. Exits
+are never gated: a position must be closable in any regime.
 """
 
 from __future__ import annotations
@@ -51,10 +52,6 @@ class MomentumStrategy(BaseStrategy):
         values: FeatureValues,
         regime: MarketRegime,
     ) -> list[Signal]:
-        # Hard regime gate: momentum produces whipsaws in ranging markets.
-        if regime == MarketRegime.RANGING:
-            return []
-
         if values.ema_fast is None or values.ema_slow is None:
             return []
 
@@ -71,7 +68,9 @@ class MomentumStrategy(BaseStrategy):
         adx = values.adx or Decimal("0")
         base_conf = _confidence_from_adx(adx, regime)
 
-        if crossed_up and adx >= self._min_adx and self.state.is_flat(bar.symbol):
+        # Hard regime gate, entries only: momentum whipsaws in ranging markets.
+        can_enter = regime != MarketRegime.RANGING and adx >= self._min_adx
+        if crossed_up and can_enter and self.state.is_flat(bar.symbol):
             signals.append(self._entry_long(bar, values, base_conf))
             # Optimistically mark state — will be corrected by fill feedback.
             self.state.set(bar.symbol, _side_long())

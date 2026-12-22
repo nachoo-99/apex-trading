@@ -96,7 +96,7 @@ class _Repo(Protocol):
 
 
 class _RegimeProvider(Protocol):
-    def regime_for(self, symbol: str) -> MarketRegime: ...
+    def observe_bar(self, bar: Bar) -> MarketRegime: ...
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +410,7 @@ class ExecutionEngine:
     async def on_bar(self, bar: Bar) -> list[ExecutionResult]:
         """Enforce stops, then feed the bar through every strategy."""
         regime = (
-            self._regime_provider.regime_for(bar.symbol)
+            self._regime_provider.observe_bar(bar)
             if self._regime_provider
             else MarketRegime.UNKNOWN
         )

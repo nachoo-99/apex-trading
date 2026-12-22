@@ -73,7 +73,7 @@ apex-trading/
 │
 ├── learning/                              Auto-mejora
 │   ├── __init__.py
-│   ├── regime.py                          RegimeDetector HMM (Gaussian) + fallback heurístico
+│   ├── regime.py                          RegimeDetector por umbrales (HMM opcional)
 │   ├── meta_learner.py                    RandomForestClassifier por estrategia, neutral si sklearn falta
 │   └── loop.py                            LearningLoop: reentrena cada 6h, activa si OOS ≥ 55%
 │
