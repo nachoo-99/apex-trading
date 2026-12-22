@@ -1,0 +1,95 @@
+# APEX TRADING - reduced stack for a 1 GB VM: bot + database + Redis.
+#
+# Leaves out Grafana, Prometheus and Caddy. Nothing is reachable from the
+# internet: the dashboard is on loopback, use an SSH tunnel to see it.
+# Installed and operated by scripts/install.sh (see MUDANZA.md).
+#
+# Fixed project name, so the volumes keep their names on every machine.
+name: apex
+
+services:
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: apex-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 64mb
+      --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+
+  timescaledb:
+    # Pinned: a dump must be restored on the TimescaleDB version that made it.
+    # The backup records the image in use and the restore writes it to .env.
+    image: ${TIMESCALE_IMAGE:-timescale/timescaledb:2.32.3-pg16}
+    container_name: apex-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-apex}
+      POSTGRES_USER: ${POSTGRES_USER:-apex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/install.sh first}
+      TS_TUNE_MEMORY: 512MB
+      TS_TUNE_NUM_CPUS: "2"
+      TIMESCALEDB_TELEMETRY: "off"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      # -h 127.0.0.1: during first-time setup Postgres only listens on the
+      # Unix socket, so this stays unhealthy until the schema is loaded.
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-apex} -d ${POSTGRES_DB:-apex}
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  apex-trader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: apex-trading:latest
+    container_name: apex-trader
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      POSTGRES_HOST: timescaledb
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      APEX_DASHBOARD_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - apex_models:/app/models_store
+    deploy:
+      resources:
+        limits:
+          memory: 450M
+
+volumes:
+  redis_data:
+  timescale_data:
+  apex_models:
