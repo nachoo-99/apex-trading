@@ -51,7 +51,13 @@ case "$ID" in ubuntu | debian) ;; *) die "solo Ubuntu o Debian (esto es $ID)" ;;
 # --- System -----------------------------------------------------------------
 say "Programas necesarios"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
+# A new cloud VM is still running its own first-boot updates: wait for them.
+if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null 2>&1 || true; fi
+echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90apex-lock-timeout
+for _ in $(seq 30); do
+    apt-get update -qq && break
+    sleep 10
+done
 apt-get install -y -qq ca-certificates curl git jq openssl restic cron >/dev/null
 
 if ! docker compose version >/dev/null 2>&1; then
@@ -91,7 +97,10 @@ cd "$APEX_DIR"
 # --- Backup destination -----------------------------------------------------
 if [ ! -f "$BACKUP_ENV" ]; then
     say "Backups cifrados fuera de esta máquina (Backblaze B2, ver MUDANZA.md)"
+    [ "$MODE" = restore ] || echo "Si todavía no tenés la cuenta, apretá Enter y sumalos después."
     ask endpoint "Endpoint del bucket (ej. s3.us-west-004.backblazeb2.com)"
+fi
+if [ ! -f "$BACKUP_ENV" ] && { [ -n "$endpoint" ] || [ "$MODE" = restore ]; }; then
     ask bucket "Nombre del bucket"
     ask key_id "keyID de Backblaze"
     ask app_key "applicationKey (no se ve al pegarla)" secret
@@ -124,8 +133,10 @@ MSG
     )
 fi
 # shellcheck disable=SC1090
-. "$BACKUP_ENV"
-if [ "$MODE" = restore ]; then
+[ ! -f "$BACKUP_ENV" ] || . "$BACKUP_ENV"
+if [ ! -f "$BACKUP_ENV" ]; then
+    echo "Sin backups por ahora."
+elif [ "$MODE" = restore ]; then
     restic snapshots --host apex >/dev/null || {
         rm -f "$BACKUP_ENV"
         die "no pude abrir los backups: revisá los cinco datos"
@@ -162,13 +173,15 @@ fi
 say "Construir y arrancar (la primera vez tarda varios minutos)"
 docker compose -f docker-compose.slim.yml up -d --build
 
-say "Backup automático cada hora"
-cat > /etc/cron.d/apex-offsite-backup <<CRON
+chmod +x scripts/backup_offsite.sh scripts/restore.sh
+if [ -f "$BACKUP_ENV" ]; then
+    say "Backup automático cada hora"
+    cat > /etc/cron.d/apex-offsite-backup <<CRON
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 17 * * * * root APEX_DIR=$APEX_DIR BACKUP_ENV=$BACKUP_ENV $APEX_DIR/scripts/backup_offsite.sh 2>&1 | logger -t apex-backup
 CRON
-chmod 644 /etc/cron.d/apex-offsite-backup
-chmod +x scripts/backup_offsite.sh scripts/restore.sh
+    chmod 644 /etc/cron.d/apex-offsite-backup
+fi
 
 say "Comprobación"
 for _ in $(seq 60); do
@@ -180,5 +193,9 @@ connector="$(curl -fs -H "Authorization: Bearer $token" http://127.0.0.1:8000/st
 [ -n "$connector" ] || die "el bot no respondió: mirá 'docker logs apex-trader'"
 echo "Bot en marcha. Conector: $connector"
 [ "$connector" = dry_run ] || echo "ATENCIÓN: no está en simulación."
-scripts/backup_offsite.sh
-echo "Listo."
+if [ -f "$BACKUP_ENV" ]; then
+    scripts/backup_offsite.sh
+    echo "Listo."
+else
+    echo "Listo, pero SIN BACKUPS. Para sumarlos: sudo bash $APEX_DIR/scripts/install.sh"
+fi

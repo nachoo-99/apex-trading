@@ -12,6 +12,8 @@ Corre en simulación (`DRY_RUN=1`). La cuenta de Azure para estudiantes no es pa
 
 Sirve cualquier servicio compatible con S3, no solo Backblaze.
 
+Se puede dejar para después: en la instalación apretá Enter cuando pida el endpoint. Para sumarlo, dentro de la VM corré `sudo bash /opt/apex-trading/scripts/install.sh`. Hasta entonces no hay ninguna copia.
+
 ## 2. Crear la VM en Azure
 
 Desde tu PC, en Git Bash:
