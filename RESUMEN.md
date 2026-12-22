@@ -59,7 +59,7 @@ apex-trading/
 ├── execution/
 │   └── engine.py               # ExecutionEngine: signal → risk → broker → ledger
 ├── learning/
-│   ├── regime.py               # RegimeDetector HMM + fallback heurístico
+│   ├── regime.py               # RegimeDetector por umbrales (HMM opcional)
 │   ├── meta_learner.py         # RandomForestClassifier por estrategia, degrada neutral
 │   └── loop.py                 # LearningLoop: reentrena cada N horas, activa si OOS ≥ umbral
 ├── news/
