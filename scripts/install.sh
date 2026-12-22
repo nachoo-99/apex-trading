@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Install APEX on any Ubuntu/Debian machine (Azure VM, another host, WSL).
+#
+#   sudo bash install.sh             new installation
+#   sudo bash install.sh --restore   bring everything back from the backups
+#
+# Safe to run again: it keeps the existing .env and database.
+# shellcheck disable=SC1091,SC2154  # os-release; variables set by ask()
+set -euo pipefail
+
+REPO_URL="${APEX_REPO:-https://github.com/nachoo-99/apex-trading.git}"
+REF="${APEX_REF:-main}"
+export APEX_DIR="${APEX_DIR:-/opt/apex-trading}"
+export BACKUP_ENV="${BACKUP_ENV:-/etc/apex-backup.env}"
+
+MODE=new
+case "${1:-}" in
+    "") ;;
+    --restore) MODE=restore ;;
+    *) echo "Uso: sudo bash install.sh [--restore]" >&2; exit 2 ;;
+esac
+
+say() { printf '\n==> %s\n' "$*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+# ask VAR "question" [secret]
+ask() {
+    local answer
+    if [ "${3:-}" = secret ]; then
+        read -r -s -p "$2: " answer </dev/tty
+        echo
+    else
+        read -r -p "$2: " answer </dev/tty
+    fi
+    printf -v "$1" '%s' "$answer"
+}
+
+set_env() { # set_env KEY VALUE: replace or add a line in .env
+    local tmp
+    tmp="$(mktemp "$APEX_DIR/.env.XXXXXX")"
+    grep -v "^$1=" "$APEX_DIR/.env" > "$tmp" || true
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$APEX_DIR/.env"
+}
+
+[ "$(id -u)" -eq 0 ] || die "correlo con sudo"
+. /etc/os-release
+case "$ID" in ubuntu | debian) ;; *) die "solo Ubuntu o Debian (esto es $ID)" ;; esac
+
+# --- System -----------------------------------------------------------------
+say "Programas necesarios"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq ca-certificates curl git jq openssl restic cron >/dev/null
+
+if ! docker compose version >/dev/null 2>&1; then
+    say "Docker"
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" \
+        > /etc/apt/sources.list.d/docker.list
+    apt-get update -qq
+    apt-get install -y -qq docker-ce docker-ce-cli containerd.io \
+        docker-buildx-plugin docker-compose-plugin >/dev/null
+    if [ ! -f /etc/docker/daemon.json ]; then
+        echo '{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}' \
+            > /etc/docker/daemon.json
+        systemctl restart docker
+    fi
+    systemctl enable docker >/dev/null 2>&1 || true
+fi
+
+mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$mem_mb" -lt 3000 ] && [ "$(wc -l < /proc/swaps)" -le 1 ]; then
+    say "Memoria de intercambio de 4 GB (la máquina tiene $mem_mb MB)"
+    fallocate -l 4G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+    swapon /swapfile
+    grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# --- Code -------------------------------------------------------------------
+if [ ! -d "$APEX_DIR/.git" ]; then
+    say "Código ($REF)"
+    git clone -q --branch "$REF" "$REPO_URL" "$APEX_DIR"
+fi
+cd "$APEX_DIR"
+
+# --- Backup destination -----------------------------------------------------
+if [ ! -f "$BACKUP_ENV" ]; then
+    say "Backups cifrados fuera de esta máquina (Backblaze B2, ver MUDANZA.md)"
+    ask endpoint "Endpoint del bucket (ej. s3.us-west-004.backblazeb2.com)"
+    ask bucket "Nombre del bucket"
+    ask key_id "keyID de Backblaze"
+    ask app_key "applicationKey (no se ve al pegarla)" secret
+    [ -n "$endpoint" ] && [ -n "$bucket" ] && [ -n "$key_id" ] && [ -n "$app_key" ] || die "faltan datos del backup"
+    if [ "$MODE" = restore ]; then
+        ask password "Contraseña de los backups (no se ve al pegarla)" secret
+        [ -n "$password" ] || die "sin esa contraseña no se pueden abrir los backups"
+    else
+        password="$(openssl rand -hex 24)"
+        cat <<MSG
+
+  CONTRASEÑA DE LOS BACKUPS:  $password
+
+  Guardala ahora en tu gestor de contraseñas, junto con el endpoint, el
+  bucket, el keyID y la applicationKey. Sin ella nadie puede abrir los backups, vos tampoco.
+
+MSG
+        ask ok "Escribí GUARDADA para seguir"
+        [ "$ok" = GUARDADA ] || die "volvé a correrlo cuando puedas guardarla"
+    fi
+    (
+        umask 077
+        # %q quotes the values: this file is read back by bash.
+        {
+            printf 'export RESTIC_REPOSITORY=%q\n' "s3:https://$endpoint/$bucket/apex"
+            printf 'export RESTIC_PASSWORD=%q\n' "$password"
+            printf 'export AWS_ACCESS_KEY_ID=%q\n' "$key_id"
+            printf 'export AWS_SECRET_ACCESS_KEY=%q\n' "$app_key"
+        } > "$BACKUP_ENV"
+    )
+fi
+# shellcheck disable=SC1090
+. "$BACKUP_ENV"
+if [ "$MODE" = restore ]; then
+    restic snapshots --host apex >/dev/null || {
+        rm -f "$BACKUP_ENV"
+        die "no pude abrir los backups: revisá los cinco datos"
+    }
+elif ! restic cat config >/dev/null 2>&1; then
+    restic init || {
+        rm -f "$BACKUP_ENV"
+        die "no pude crear el depósito de backups: revisá endpoint, bucket y claves"
+    }
+fi
+
+# --- Settings and data ------------------------------------------------------
+if [ "$MODE" = restore ]; then
+    say "Restaurar"
+    bash scripts/restore.sh
+elif [ ! -f .env ]; then
+    say "Configuración (simulación, sin plata real)"
+    install -m 600 .env.example .env
+    set_env DRY_RUN 1
+    set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+    set_env APEX_DASHBOARD_TOKEN "$(openssl rand -hex 32)"
+    ask alpaca_key "API key de Alpaca PAPER"
+    ask alpaca_secret "API secret de Alpaca (no se ve al pegarla)" secret
+    set_env ALPACA_API_KEY "$alpaca_key"
+    set_env ALPACA_API_SECRET "$alpaca_secret"
+    ask tg_token "Token del bot de Telegram (Enter para omitir)" secret
+    if [ -n "$tg_token" ]; then
+        ask tg_chat "Chat ID de Telegram"
+        set_env TELEGRAM_BOT_TOKEN "$tg_token"
+        set_env TELEGRAM_CHAT_ID "$tg_chat"
+    fi
+fi
+
+say "Construir y arrancar (la primera vez tarda varios minutos)"
+docker compose -f docker-compose.slim.yml up -d --build
+
+say "Backup automático cada hora"
+cat > /etc/cron.d/apex-offsite-backup <<CRON
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+17 * * * * root APEX_DIR=$APEX_DIR BACKUP_ENV=$BACKUP_ENV $APEX_DIR/scripts/backup_offsite.sh 2>&1 | logger -t apex-backup
+CRON
+chmod 644 /etc/cron.d/apex-offsite-backup
+chmod +x scripts/backup_offsite.sh scripts/restore.sh
+
+say "Comprobación"
+for _ in $(seq 60); do
+    curl -fs http://127.0.0.1:8000/health >/dev/null 2>&1 && break
+    sleep 5
+done
+token="$(grep '^APEX_DASHBOARD_TOKEN=' .env | cut -d= -f2-)"
+connector="$(curl -fs -H "Authorization: Bearer $token" http://127.0.0.1:8000/status | jq -r .connector || true)"
+[ -n "$connector" ] || die "el bot no respondió: mirá 'docker logs apex-trader'"
+echo "Bot en marcha. Conector: $connector"
+[ "$connector" = dry_run ] || echo "ATENCIÓN: no está en simulación."
+scripts/backup_offsite.sh
+echo "Listo."
