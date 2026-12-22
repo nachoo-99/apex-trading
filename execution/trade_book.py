@@ -2,7 +2,8 @@
 
 The broker nets every strategy into one position per symbol, so it can't say
 who opened what. This book can: an entry fill opens a :class:`Trade`, the exit
-fill of the same strategy closes it.
+fill of the same strategy closes it. It also keeps the stop-loss price each
+entry signal asked for.
 
 :meth:`plan` computes the outcome of a fill without changing the book, and
 :meth:`commit` applies it. The engine persists in between, so a failed DB
@@ -20,6 +21,7 @@ from models import Order, Side, Signal, SignalAction, Trade, TradeStatus
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from uuid import UUID
 
 ENTRY_ACTIONS = frozenset({SignalAction.ENTER_LONG, SignalAction.ENTER_SHORT})
 
@@ -39,6 +41,7 @@ class FillOutcome:
 class TradeBook:
     def __init__(self) -> None:
         self._open: dict[tuple[str, str], Trade] = {}
+        self._stops: dict[UUID, Decimal] = {}  # by trade id
 
     def load(self, trades: Iterable[Trade]) -> None:
         self._open = {(t.strategy_id, t.symbol): t for t in trades}
@@ -48,6 +51,20 @@ class TradeBook:
 
     def for_symbol(self, symbol: str) -> list[Trade]:
         return [t for t in self._open.values() if t.symbol == symbol]
+
+    def set_stop(self, trade: Trade, stop: Decimal) -> None:
+        self._stops[trade.id] = stop
+
+    def breached(self, symbol: str, price: Decimal) -> list[tuple[Trade, Decimal]]:
+        """Open trades whose stop-loss ``price`` has reached, with that stop."""
+        out: list[tuple[Trade, Decimal]] = []
+        for trade in self.for_symbol(symbol):
+            stop = self._stops.get(trade.id)
+            if stop is None:
+                continue
+            if price <= stop if trade.side == Side.BUY else price >= stop:
+                out.append((trade, stop))
+        return out
 
     def net_quantity(self, symbol: str) -> Decimal:
         """Signed quantity the broker should hold given the open trades."""
@@ -113,4 +130,8 @@ class TradeBook:
             if trade.status == TradeStatus.OPEN:
                 self._open[key] = trade
             else:
-                self._open.pop(key, None)
+                gone = self._open.pop(key, None)
+                if gone is not None and (
+                    outcome.open_trade is None or outcome.open_trade.id != gone.id
+                ):
+                    self._stops.pop(gone.id, None)
