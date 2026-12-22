@@ -464,7 +464,7 @@ class ExecutionEngine:
 
     async def _ensure_native_stops(self, symbol: str) -> None:
         """Place the stops that are missing, e.g. after a failed attempt."""
-        if not self._connector.native_stops or self._repo is None:
+        if self._repo is None or not self._connector.native_stops:
             return
         async with self._lock:
             for trade in self._trades.for_symbol(symbol):
