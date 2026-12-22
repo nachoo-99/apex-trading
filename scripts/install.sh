@@ -28,7 +28,7 @@ ask() {
     local answer
     if [ "${3:-}" = secret ]; then
         read -r -s -p "$2: " answer </dev/tty
-        echo
+        echo "[${#answer} caracteres]"
     else
         read -r -p "$2: " answer </dev/tty
     fi
@@ -42,6 +42,34 @@ set_env() { # set_env KEY VALUE: replace or add a line in .env
     printf '%s=%s\n' "$1" "$2" >> "$tmp"
     chmod 600 "$tmp"
     mv "$tmp" "$APEX_DIR/.env"
+}
+
+env_value() { grep "^$1=" "$APEX_DIR/.env" | tail -1 | cut -d= -f2- | tr -d '\r'; }
+
+# The bot starts even with rejected keys, only without prices: check them here.
+check_alpaca() {
+    local code
+    while true; do
+        # The keys go on stdin so they don't show up in the process list.
+        code="$(printf 'header = "APCA-API-KEY-ID: %s"\nheader = "APCA-API-SECRET-KEY: %s"\n' \
+            "$(env_value ALPACA_API_KEY)" "$(env_value ALPACA_API_SECRET)" |
+            curl -s -m 20 -o /dev/null -w '%{http_code}' -K - \
+                "${ALPACA_CHECK_URL:-https://paper-api.alpaca.markets/v2/account}" || true)"
+        case "$code" in
+            200) echo "Alpaca aceptó las claves."; return ;;
+            401 | 403) echo "Alpaca rechazó las claves. Tienen que ser las de Paper Trading." ;;
+            *) echo "No pude comprobar las claves de Alpaca (respuesta: $code). Sigo igual."; return ;;
+        esac
+        ask alpaca_key "API key de Alpaca PAPER (Enter para seguir con precios inventados)"
+        if [ -z "$alpaca_key" ]; then
+            set_env ALPACA_API_KEY ""
+            set_env ALPACA_API_SECRET ""
+            return
+        fi
+        ask alpaca_secret "API secret de Alpaca (no se ve al pegarla)" secret
+        set_env ALPACA_API_KEY "$alpaca_key"
+        set_env ALPACA_API_SECRET "$alpaca_secret"
+    done
 }
 
 [ "$(id -u)" -eq 0 ] || die "correlo con sudo"
@@ -181,6 +209,8 @@ elif [ ! -f .env ]; then
         set_env TELEGRAM_CHAT_ID "$tg_chat"
     fi
 fi
+
+if [ -n "$(env_value ALPACA_API_KEY)" ]; then check_alpaca; fi
 
 say "Construir y arrancar (la primera vez tarda varios minutos)"
 docker compose -f docker-compose.slim.yml up -d --build
