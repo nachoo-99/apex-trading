@@ -15,6 +15,9 @@ Key properties:
 * **Trade recording**: every fill, immediate or polled, goes through
   :meth:`ExecutionEngine._settle`, which stores the round-trip, updates the
   ledger position and feeds losses to the risk engine.
+* **Stop-loss enforcement**: at every bar close, open trades whose stop was
+  reached are sold at market. The stop lives here, not at the broker, so it
+  only protects while the bot is running and receiving prices.
 * **Failure-tolerant**: risk rejections and broker errors don't crash the
   engine — they're logged, counted, and the signal is dropped.
 """
@@ -148,6 +151,9 @@ class ExecutionEngine:
         self._dry_run = dry_run
         self._simulated = bool(getattr(connector, "simulated", False))
         self._trades = TradeBook()
+        # (strategy, symbol) with an exit sent and not resolved yet. A second
+        # exit would sell twice and open a position in the other direction.
+        self._exits_in_flight: set[tuple[str, str]] = set()
         self._cached_account: AccountSnapshot | None = None
         self._cached_account_at: float = 0.0
         # Tight default: 1s keeps equity fresh across rapid-fire bars.
@@ -177,6 +183,9 @@ class ExecutionEngine:
             logger.warning("execution.open_trades_without_position", symbols=sorted(orphans))
             trades = [t for t in trades if t.symbol not in orphans]
             self._trades.load(trades)
+        for trade in trades:
+            entry = await self._repo.get_signal(trade.signal_id) if trade.signal_id else None
+            self._register_stop(trade, entry)
         logger.info("execution.open_trades_loaded", count=len(trades))
         return len(trades)
 
@@ -204,7 +213,8 @@ class ExecutionEngine:
 
         pending = [
             o for o in open_orders
-            if o.status in (OrderStatus.PENDING, OrderStatus.SUBMITTED)
+            if o.status
+            in (OrderStatus.PENDING, OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED)
         ]
         if not pending:
             return 0
@@ -398,18 +408,48 @@ class ExecutionEngine:
     # ---- strategy ingestion --------------------------------------------
 
     async def on_bar(self, bar: Bar) -> list[ExecutionResult]:
-        """Feed a bar through every strategy and process the resulting signals."""
+        """Enforce stops, then feed the bar through every strategy."""
         regime = (
             self._regime_provider.regime_for(bar.symbol)
             if self._regime_provider
             else MarketRegime.UNKNOWN
         )
-        results: list[ExecutionResult] = []
+        results = await self._enforce_stops(bar)
         for strategy in self._strategies:
             if bar.symbol not in strategy.symbols:
                 continue
             for sig in strategy.handle(bar, regime=regime):
                 results.append(await self.process_signal(sig, reference_price=bar.close))
+        return results
+
+    async def _enforce_stops(self, bar: Bar) -> list[ExecutionResult]:
+        """Exit every trade whose stop the bar's close has reached.
+
+        The close is used rather than the low/high: a single one-sided quote
+        from the feed can fake an extreme and would sell a healthy position.
+        A blocked or failed exit is tried again on the next bar.
+        """
+        results: list[ExecutionResult] = []
+        for trade, stop in self._trades.breached(bar.symbol, bar.close):
+            if (trade.strategy_id, trade.symbol) in self._exits_in_flight:
+                continue
+            logger.warning(
+                "execution.stop_loss_hit",
+                strategy=trade.strategy_id,
+                symbol=trade.symbol,
+                stop=str(stop),
+                price=str(bar.close),
+            )
+            is_long = trade.side == Side.BUY
+            signal = Signal(
+                strategy_id=trade.strategy_id,
+                symbol=trade.symbol,
+                action=SignalAction.EXIT_LONG if is_long else SignalAction.EXIT_SHORT,
+                confidence=1.0,
+                target_price=bar.close,
+                metadata={"trigger": "stop_loss", "stop": str(stop)},
+            )
+            results.append(await self.process_signal(signal, reference_price=bar.close))
         return results
 
     # ---- signal handling -----------------------------------------------
@@ -434,6 +474,8 @@ class ExecutionEngine:
                 if self._trades.get(signal.strategy_id, signal.symbol) is not None:
                     return self._drop(signal, "already_in_position")
             else:
+                if (signal.strategy_id, signal.symbol) in self._exits_in_flight:
+                    return self._drop(signal, "exit_in_flight")
                 exit_qty = self._exit_quantity(signal, positions)
                 if exit_qty <= 0:
                     return self._drop(signal, "nothing_to_exit")
@@ -532,9 +574,16 @@ class ExecutionEngine:
                 )
                 return ExecutionResult(signal=signal, order=order)
 
+            exit_key = (signal.strategy_id, signal.symbol)
+            if signal.action not in ENTRY_ACTIONS:
+                self._exits_in_flight.add(exit_key)
             try:
                 submitted = await self._connector.place_order(order)
             except ConnectorError as exc:
+                if self._repo is None:
+                    # No ledger, so no poller will ever resolve this order.
+                    self._exits_in_flight.discard(exit_key)
+                    self._restore_exit_state(signal)
                 logger.error(
                     "execution.submit_failed",
                     client_order_id=str(order.client_order_id),
@@ -570,7 +619,14 @@ class ExecutionEngine:
         Returns False when a fill could not be persisted. Nothing changes in
         memory then, and the order row stays open so the poller retries it.
         """
+        exit_key = (
+            (signal.strategy_id, signal.symbol)
+            if signal is not None and signal.action not in ENTRY_ACTIONS
+            else None
+        )
         if not order.is_terminal():
+            if exit_key is not None:
+                self._exits_in_flight.add(exit_key)  # also covers a restart
             await self._safe_upsert_order(order, context=context)
             return True
 
@@ -579,6 +635,8 @@ class ExecutionEngine:
             await self._safe_upsert_order(order, context=context)
             if signal is not None:
                 self._sync_strategy_state(signal)
+            if exit_key is not None:
+                self._exits_in_flight.discard(exit_key)
             return True
 
         if signal is None:
@@ -602,6 +660,10 @@ class ExecutionEngine:
                     )
                     return False
             self._trades.commit(outcome)
+            if exit_key is not None:
+                self._exits_in_flight.discard(exit_key)
+            elif outcome.open_trade is not None:
+                self._register_stop(outcome.open_trade, signal)
             self._sync_strategy_state(signal)
             if outcome.closed is not None:
                 logger.info(
@@ -637,6 +699,16 @@ class ExecutionEngine:
             await self._repo.close_position(symbol)
         except Exception as exc:
             logger.warning("execution.position_sync_failed", symbol=symbol, error=str(exc))
+
+    def _register_stop(self, trade: Trade, entry: Signal | None) -> None:
+        if entry is not None and entry.stop_loss is not None:
+            self._trades.set_stop(trade, entry.stop_loss)
+        else:
+            logger.warning(
+                "execution.trade_without_stop",
+                strategy=trade.strategy_id,
+                symbol=trade.symbol,
+            )
 
     def _exit_quantity(self, signal: Signal, positions: list[Position]) -> Decimal:
         held = next((p.quantity for p in positions if p.symbol == signal.symbol), Decimal("0"))
