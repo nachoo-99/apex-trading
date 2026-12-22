@@ -12,13 +12,18 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import date
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 WEIGHTS = {"SPY": 0.60, "IEF": 0.20, "GLD": 0.20}
 CASH = "BIL"  # Treasury bills of one to three months
 STOCKS = "SPY"
 AVERAGE_DAYS = 200
 DEFENSIVE_FACTOR = 0.5
+# What a plan based on the news may do to each part (see cerebro/noticias.py).
+STANCES = {"menos": 0.5, "normal": 1.0, "mas": 1.25}
 BRAKE_DRAWDOWN = 0.25
 COST = 0.0005  # of each amount bought or sold
 MAX_DAILY_MOVE = 0.25  # SPY fell 20% on its worst day: more is likely bad data
@@ -42,6 +47,9 @@ class State:
     rebalance_next: bool = True
     days: list[dict[str, Any]] = field(default_factory=list)
     trades: list[dict[str, Any]] = field(default_factory=list)
+    # What the monthly rule last asked for, and the stances applied on top of it.
+    rule: dict[str, float] = field(default_factory=dict)
+    stances: dict[str, str] = field(default_factory=dict)
 
     @property
     def equity(self) -> float:
@@ -50,6 +58,16 @@ class State:
     @property
     def drawdown(self) -> float:
         return 1 - self.equity / self.peak
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> State:
+        """Load a saved state. Parts added to the split since then start empty."""
+        state = cls(**data)
+        for symbol in WEIGHTS:
+            if symbol not in state.values:
+                state.values[symbol] = 0.0
+                state.rebalance_next = True
+        return state
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -73,8 +91,18 @@ def target_weights(closes: Closes, day: date) -> dict[str, float]:
     return targets
 
 
-def advance(state: State, closes: Closes) -> list[str]:
+def tilt(rule: dict[str, float], stances: dict[str, str]) -> dict[str, float]:
+    """Apply a plan to the rule's weights. It never adds up to more than the account."""
+    tilted = {s: w * STANCES[stances.get(s, "normal")] for s, w in rule.items()}
+    return {s: w / max(1.0, sum(tilted.values())) for s, w in tilted.items()}
+
+
+def advance(
+    state: State, closes: Closes, stances_on: Callable[[date], dict[str, str]] | None = None
+) -> list[str]:
     """Process every day after ``state.last_day``. Returns what a person should know.
+
+    ``stances_on`` gives the plan known before the close of a day, if there is one.
 
     The state is only touched once each day's prices were checked.
     """
@@ -92,11 +120,15 @@ def advance(state: State, closes: Closes) -> list[str]:
                 )
         new_month = (day.year, day.month) != (previous.year, previous.month)
         targets: dict[str, float] | None = None
+        stances = stances_on(day) if stances_on else {}
         if state.braked:
             if any(state.values[s] for s in WEIGHTS):
                 targets = dict.fromkeys(WEIGHTS, 0.0)
         elif new_month or state.rebalance_next:
-            targets = target_weights(closes, previous)
+            state.rule = target_weights(closes, previous)
+            targets = tilt(state.rule, stances)
+        elif stances != state.stances:
+            targets = tilt(state.rule, stances)
 
         for symbol, change in growth.items():
             state.values[symbol] *= change
@@ -104,6 +136,7 @@ def advance(state: State, closes: Closes) -> list[str]:
         state.peak = max(state.peak, state.equity)
         if targets is not None:
             _trade(state, targets, day)
+            state.stances = stances
             state.rebalance_next = False
             events.append(f"{day}: {describe(targets)}")
         if not state.braked and state.drawdown >= BRAKE_DRAWDOWN:
