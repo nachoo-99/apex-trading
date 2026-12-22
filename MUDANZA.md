@@ -10,7 +10,9 @@ Corre en simulación (`DRY_RUN=1`). La cuenta de Azure para estudiantes no es pa
 2. Creá un bucket **privado**, tipo *Standard*, con un nombre único y sin puntos.
 3. En [Access Keys](https://console.storage.dev/createaccesskey), creá una clave con permiso *Editor* solo para ese bucket. Copiá el *Access Key ID* y el *Secret Access Key*: se muestran una única vez.
 
-El endpoint es `t3.storage.dev`. Sirve cualquier otro servicio compatible con S3, como Backblaze B2 o Cloudflare R2, con el endpoint que te den.
+El endpoint es `t3.storage.dev`.
+
+También sirve [Backblaze B2](https://www.backblaze.com/cloud-storage), gratis hasta 10 GB: bucket privado y una clave de lectura y escritura solo para ese bucket, con *Allow List All Bucket Names* tildado. El endpoint figura en el bucket, por ejemplo `s3.us-east-005.backblazeb2.com`. El *keyID* va donde pide el *Access Key ID* y la *applicationKey* donde pide el *Secret Access Key*.
 
 Se puede dejar para después: en la instalación apretá Enter cuando pida el endpoint. Para sumarlo, dentro de la VM corré `cd /opt/apex-trading && sudo git pull && sudo bash scripts/install.sh`. Hasta entonces no hay ninguna copia.
 

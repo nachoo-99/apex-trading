@@ -101,6 +101,8 @@ if [ ! -f "$BACKUP_ENV" ]; then
     ask endpoint "Endpoint (con Tigris: t3.storage.dev)"
 fi
 if [ ! -f "$BACKUP_ENV" ] && { [ -n "$endpoint" ] || [ "$MODE" = restore ]; }; then
+    endpoint="${endpoint#https://}"
+    endpoint="${endpoint%/}"
     ask bucket "Nombre del bucket"
     ask key_id "Access Key ID"
     ask app_key "Secret Access Key (no se ve al pegarla)" secret
@@ -134,6 +136,10 @@ MSG
             echo 'restic() { command restic -o s3.bucket-lookup=dns "$@"; }'
             case "$endpoint" in
                 *storage.dev | *r2.cloudflarestorage.com) echo 'export AWS_DEFAULT_REGION=auto' ;;
+                s3.*.backblazeb2.com)
+                    region="${endpoint#s3.}"
+                    printf 'export AWS_DEFAULT_REGION=%q\n' "${region%.backblazeb2.com}"
+                    ;;
             esac
         } > "$BACKUP_ENV"
     )
