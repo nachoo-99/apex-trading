@@ -223,7 +223,7 @@ class RiskEngine:
             # Rule 6 — cooldown after loss.
             with self._state_lock:
                 until = self._cooldown_until.get(signal.symbol)
-            now = datetime.now(tz=UTC)
+            now = self._now()
             if until and now < until:
                 remaining = (until - now).total_seconds() / 60.0
                 rejections.append(
@@ -327,7 +327,7 @@ class RiskEngine:
             self._consecutive_losses += 1
             streak_for_log = self._consecutive_losses
             self._cooldown_until[trade.symbol] = (
-                datetime.now(tz=UTC) + timedelta(minutes=cooldown_mins)
+                self._now() + timedelta(minutes=cooldown_mins)
             )
             should_trip = (
                 self._consecutive_losses >= self._rules.max_consecutive_losses
@@ -399,6 +399,10 @@ class RiskEngine:
         return RiskDecision.ok(sized_quantity=order.quantity)
 
     # ---- helpers --------------------------------------------------------
+
+    def _now(self) -> datetime:
+        """Overridden by the backtest, where time is that of the bars."""
+        return datetime.now(tz=UTC)
 
     def _size(
         self,
