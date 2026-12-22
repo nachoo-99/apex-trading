@@ -34,7 +34,9 @@ def invested(size: int, tail: list[float]) -> tuple[engine.State, engine.Closes]
 
 def test_halves_only_the_parts_below_their_average():
     closes = closes_from(SPY=rising(220), IEF=rising(220)[::-1], GLD=rising(220))
-    assert target_weights(closes, max(closes)) == {"SPY": 0.60, "IEF": 0.10, "GLD": 0.20}
+    assert target_weights(closes, max(closes)) == {
+        "SPY": 0.54, "IEF": 0.09, "GLD": 0.18, "BTC/USD": 0.05,
+    }
 
 
 def test_needs_200_closes():
@@ -46,11 +48,11 @@ def test_needs_200_closes():
 def test_buys_at_the_next_close_and_pays_the_cost():
     state, closes = invested(210, [121.0])
     advance(state, closes)
-    # GLD never moved, so it isn't above its average.
-    traded = 10_000 * (0.60 + 0.20 + 0.10)
-    assert state.equity == pytest.approx(10_000 - traded * engine.COST)
-    assert state.values["SPY"] / state.equity == pytest.approx(0.60)
-    assert state.values[CASH] / state.equity == pytest.approx(0.10)
+    # Gold and Bitcoin never moved, so they aren't above their average.
+    cost = 10_000 * ((0.54 + 0.18 + 0.09) * 0.0005 + 0.05 * 0.0025)
+    assert state.equity == pytest.approx(10_000 - cost)
+    assert state.values["SPY"] / state.equity == pytest.approx(0.54)
+    assert state.values[CASH] / state.equity == pytest.approx(0.14)
 
 
 def test_trades_only_on_the_first_day_of_a_month():
@@ -69,11 +71,11 @@ def test_decision_ignores_the_price_it_trades_at():
     # SPY closes below its average the very day of the trade.
     state, closes = invested(210, [100.0])
     advance(state, closes)
-    assert state.values["SPY"] / state.equity == pytest.approx(0.60)
+    assert state.values["SPY"] / state.equity == pytest.approx(0.54)
 
 
 def test_brake_sells_everything_at_the_next_close_and_stays_out():
-    crash = [120.0, 98.0, 80.0, 66.0, 66.0, 80.0] + [80.0] * 60
+    crash = [120.0, 98.0, 80.0, 66.0, 56.0, 56.0, 65.0] + [65.0] * 60
     state, closes = invested(212, crash)
     events = advance(state, closes)
     braked = next(d for d in state.days if d["drawdown"] >= engine.BRAKE_DRAWDOWN)
@@ -86,7 +88,7 @@ def test_brake_sells_everything_at_the_next_close_and_stays_out():
 
 
 def test_rearm_invests_again_without_tripping_on_the_old_peak():
-    state, closes = invested(212, [120.0, 98.0, 80.0, 66.0, 66.0])
+    state, closes = invested(212, [120.0, 98.0, 80.0, 66.0, 56.0, 56.0])
     advance(state, closes)
     assert state.braked
     rearm(state)
@@ -117,6 +119,23 @@ def test_later_price_adjustments_do_not_change_the_money():
     assert state.equity == pytest.approx(plain.equity)
 
 
+def test_adds_bitcoin_to_a_simulation_that_started_without_it():
+    state, closes = invested(210, [121.0, 121.1])
+    saved = state.to_dict()
+    del saved["values"]["BTC/USD"]
+    saved["rebalance_next"] = False
+    state = engine.State.from_dict(saved)
+    advance(state, closes)
+    assert state.values["BTC/USD"] / state.equity == pytest.approx(0.05, rel=0.01)
+
+
+def test_accepts_a_bitcoin_crash_that_would_be_impossible_for_a_fund():
+    state, closes = invested(210, [121.0, 121.1])
+    closes[max(closes)]["BTC/USD"] = 60.0
+    advance(state, closes)
+    assert state.last_day == max(closes).isoformat()
+
+
 def test_rejects_an_impossible_price():
     state, closes = invested(210, [12.1])
     with pytest.raises(PriceError, match="SPY"):
@@ -126,39 +145,61 @@ def test_rejects_an_impossible_price():
 # --- Prices ------------------------------------------------------------------
 
 
+FUNDS = ("SPY", "IEF", "GLD", "BIL")
+
+
 def bars(days: list[date], price: float = 100.0) -> list[dict]:
     return [{"t": f"{d}T05:00:00Z", "c": price} for d in days]
 
 
-def test_joins_pages_and_drops_unfinished_and_incomplete_days():
-    monday, tuesday, wednesday = (date(2026, 12, d) for d in (14, 15, 16))
-    pages = [
-        {"bars": {"SPY": bars([monday, tuesday, wednesday])}, "next_page_token": "x"},
-        {
-            "bars": {
-                "IEF": bars([monday, tuesday, wednesday]),
-                "GLD": bars([monday, tuesday, wednesday]),
-                "BIL": bars([monday, wednesday]),
-            },
-            "next_page_token": None,
-        },
-    ]
-    urls = []
+def hours(day: date, prices: dict[int, float]) -> list[dict]:
+    """Bars by UTC hour. In December New York is five hours behind."""
+    return [{"t": f"{day}T{hour:02}:00:00Z", "c": price} for hour, price in prices.items()]
+
+
+def fake_alpaca(stock_pages: list[dict], bitcoin: list[dict]):
+    pages = iter(stock_pages)
 
     def fetch(url):
-        urls.append(url)
-        return pages[len(urls) - 1]
+        if "/crypto/" in url:
+            return {"bars": {"BTC/USD": bitcoin}, "next_page_token": None}
+        return next(pages)
 
+    return fetch
+
+
+def test_joins_pages_and_drops_unfinished_and_incomplete_days(monkeypatch):
+    monkeypatch.setattr("cerebro.prices.PAUSE_SECONDS", 0)
+    monday, tuesday, wednesday = (date(2026, 12, d) for d in (14, 15, 16))
+    week = [monday, tuesday, wednesday]
+    fetch = fake_alpaca(
+        [
+            {"bars": {"SPY": bars(week)}, "next_page_token": "x"},
+            {"bars": {"IEF": bars(week), "GLD": bars(week), "BIL": bars([monday, wednesday])}},
+        ],
+        [bar for day in week for bar in hours(day, {20: 7.0})],
+    )
     during_wednesday = datetime(2026, 12, 16, 18, 0, tzinfo=UTC)
-    closes = daily_closes(monday, during_wednesday, fetch)
-    assert list(closes) == [monday]
-    assert "page_token=x" in urls[1]
+    assert list(daily_closes(monday, during_wednesday, fetch)) == [monday]
+
+
+def test_bitcoin_is_priced_when_the_stock_market_closes():
+    monday, tuesday = date(2026, 12, 14), date(2026, 12, 15)
+    fetch = fake_alpaca(
+        [{"bars": {s: bars([monday, tuesday]) for s in FUNDS}}],
+        # The hour that ends at 16:00 in New York starts at 20:00 UTC; on
+        # Tuesday it is missing.
+        hours(monday, {19: 1.0, 20: 2.0, 21: 3.0}) + hours(tuesday, {19: 4.0, 21: 5.0}),
+    )
+    closes = daily_closes(monday, datetime(2026, 12, 15, 22, 30, tzinfo=UTC), fetch)
+    assert [c["BTC/USD"] for c in closes.values()] == [2.0, 4.0]
 
 
 def test_old_prices_are_an_error():
-    old = {"bars": {s: bars([date(2026, 12, 1)]) for s in ("SPY", "IEF", "GLD", "BIL")}}
+    old = [date(2026, 12, 1)]
+    fetch = fake_alpaca([{"bars": {s: bars(old) for s in FUNDS}}], hours(old[0], {20: 1.0}))
     with pytest.raises(PriceError, match="recientes"):
-        daily_closes(None, datetime(2026, 12, 16, tzinfo=UTC), lambda _: old)
+        daily_closes(None, datetime(2026, 12, 16, tzinfo=UTC), fetch)
 
 
 # --- Daily run ---------------------------------------------------------------

@@ -69,14 +69,20 @@ def run(path: Path, env: dict[str, str]) -> int:
 
 def summary(state: engine.State) -> str:
     equity, stocks = state.equity, state.benchmark
-    names = {"SPY": "Acciones", "IEF": "Bonos", "GLD": "Oro", engine.CASH: "Efectivo"}
+    names = {
+        "SPY": "Acciones",
+        "IEF": "Bonos",
+        "GLD": "Oro",
+        engine.CRYPTO: "Bitcoin",
+        engine.CASH: "Efectivo",
+    }
     lines = [
         f"Simulación al {state.last_day} (sin plata real)",
         f"  Cuenta:            USD {equity:,.2f} ({equity / state.initial - 1:+.1%})",
         f"  Todo en la bolsa:  USD {stocks:,.2f} ({stocks / state.initial - 1:+.1%})",
         f"  Caída desde el máximo: {state.drawdown:.1%} "
         f"(el freno salta en {engine.BRAKE_DRAWDOWN:.0%})",
-        *(f"  {names[s]:<9} {value / equity:>4.0%}" for s, value in state.values.items()),
+        *(f"  {names[s]:<9} {value / equity:>5.1%}" for s, value in state.values.items()),
     ]
     if state.braked:
         lines.append("  FRENO ACTIVADO: no compra hasta que lo rearmes.")
@@ -86,7 +92,7 @@ def summary(state: engine.State) -> str:
         lines.append("Últimas operaciones:")
         for t in state.trades[-6:]:
             action = "compra" if t["amount"] > 0 else "venta"
-            part, amount = names[t["symbol"]].lower(), abs(t["amount"])
+            part, amount = names[t["symbol"]], abs(t["amount"])
             lines.append(f"  {t['day']} {action} {part} USD {amount:,.2f}")
     return "\n".join(lines)
 
@@ -94,7 +100,7 @@ def summary(state: engine.State) -> str:
 def load(path: Path) -> engine.State | None:
     if not path.exists():
         return None
-    return engine.State(**json.loads(path.read_text(encoding="utf-8")))
+    return engine.State.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
 def save(path: Path, state: engine.State) -> None:

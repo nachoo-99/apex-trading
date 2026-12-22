@@ -14,14 +14,19 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
-WEIGHTS = {"SPY": 0.60, "IEF": 0.20, "GLD": 0.20}
+WEIGHTS = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.18, "BTC/USD": 0.10}
+CRYPTO = "BTC/USD"
 CASH = "BIL"  # Treasury bills of one to three months
 STOCKS = "SPY"
 AVERAGE_DAYS = 200
 DEFENSIVE_FACTOR = 0.5
 BRAKE_DRAWDOWN = 0.25
-COST = 0.0005  # of each amount bought or sold
-MAX_DAILY_MOVE = 0.25  # SPY fell 20% on its worst day: more is likely bad data
+# Of each amount bought or sold. Crypto brokers charge more than stock ones.
+COST = {"SPY": 0.0005, "IEF": 0.0005, "GLD": 0.0005, CRYPTO: 0.0025}
+# More than this in a day is likely bad data. SPY fell 20% on its worst day and
+# Bitcoin close to 40%.
+MAX_DAILY_MOVE = {CRYPTO: 0.60}
+MAX_DAILY_MOVE_DEFAULT = 0.25
 
 Closes = dict[date, dict[str, float]]
 
@@ -50,6 +55,16 @@ class State:
     @property
     def drawdown(self) -> float:
         return 1 - self.equity / self.peak
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> State:
+        """Load a saved state. Parts added to the split since then start empty."""
+        state = cls(**data)
+        for symbol in WEIGHTS:
+            if symbol not in state.values:
+                state.values[symbol] = 0.0
+                state.rebalance_next = True
+        return state
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -86,7 +101,7 @@ def advance(state: State, closes: Closes) -> list[str]:
     for day in days[days.index(previous) + 1 :]:
         growth = {s: closes[day][s] / closes[previous][s] for s in state.values}
         for symbol, change in growth.items():
-            if abs(change - 1) > MAX_DAILY_MOVE:
+            if abs(change - 1) > MAX_DAILY_MOVE.get(symbol, MAX_DAILY_MOVE_DEFAULT):
                 raise PriceError(
                     f"{symbol} se movió {change - 1:+.0%} el {day}: puede ser un precio mal cargado"
                 )
@@ -133,15 +148,20 @@ def rearm(state: State) -> None:
 
 
 def describe(targets: dict[str, float]) -> str:
-    names = {"SPY": "acciones", "IEF": "bonos", "GLD": "oro"}
-    parts = [f"{targets[s]:.0%} {names[s]}" for s in WEIGHTS]
-    return ", ".join(parts) + f" y {1 - sum(targets.values()):.0%} efectivo"
+    names = {"SPY": "acciones", "IEF": "bonos", "GLD": "oro", CRYPTO: "Bitcoin"}
+    parts = [f"{percent(targets[s])} {names[s]}" for s in WEIGHTS]
+    return ", ".join(parts) + f" y {percent(1 - sum(targets.values()))} efectivo"
+
+
+def percent(share: float) -> str:
+    """27%, but 4,5% when the decimal matters."""
+    return f"{share * 100:.1f}".removesuffix(".0").replace(".", ",") + "%"
 
 
 def _trade(state: State, targets: dict[str, float], day: date) -> None:
     equity = state.equity
     changes = {s: equity * w - state.values[s] for s, w in targets.items()}
-    equity -= COST * sum(abs(c) for c in changes.values())
+    equity -= sum(COST[s] * abs(c) for s, c in changes.items())
     for symbol, change in changes.items():
         if abs(change) >= 0.01:
             state.trades.append(
