@@ -8,20 +8,25 @@ import json
 import random
 import urllib.error
 import zipfile
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import numpy as np
 import pytest
 
-from backtest.data import load_bars, merge, resample
-from backtest.replay import Replay, SharedFeatures, replay
-from backtest.report import check_model, max_drawdown, net_bps, trade_stats
+from backtest.data import check_bars, load_bars, merge, resample
+from backtest.replay import Replay, ReplayResult, SharedFeatures, replay
+from backtest.report import check_model, max_drawdown, net_bps, performance, trade_stats
+from backtest.significance import gaussian_p, random_entries, shuffle_bars
 from config import Settings, get_settings
 from feeds.aggregator import Bar
 from models import Side, Signal, SignalAction, Trade, TradeStatus
 from scripts import download_alpaca_bars
+from scripts.backtest import Job, PeriodResult, _walk_forward
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -239,3 +244,102 @@ def test_alpaca_download_pages_and_keeps_the_regular_session(
         "2026-01-05T14:30:00+00:00",
         "2026-07-06T13:30:00+00:00",
     ]
+
+
+def test_gaussian_p_follows_the_sharpe_ratio() -> None:
+    # Critical value of Chan's table 1.1: 2.326 leaves 1% above.
+    daily = [0.0, 2.0] * 50
+    mean_over_spread = float(np.mean(daily) / np.std(daily, ddof=1))
+    shifted = [r - 1 + 2.326 / 10 / mean_over_spread for r in daily]
+    assert gaussian_p(shifted) == pytest.approx(0.01, abs=0.0005)
+    assert gaussian_p([0.0] * 10) == 1.0
+
+
+def test_shuffled_bars_keep_the_returns_and_lose_the_order() -> None:
+    real = [_walk(2000), _walk(2000, seed=4, symbol="SPY")]
+    fake = shuffle_bars(real, seed=1)
+
+    def moves(bars: list[Bar]) -> list[float]:
+        return [round(float(b.close / a.close) - 1, 5) for a, b in pairwise(bars)]
+
+    for before, after in zip(real, fake, strict=True):
+        assert [b.bucket_end for b in after] == [b.bucket_end for b in before]
+        assert moves(after) != moves(before)
+        assert sorted(moves(after)) == pytest.approx(sorted(moves(before)), abs=2e-5)
+        # Trades only between bars of the same time of day.
+        assert any(moves(after)[59] == pytest.approx(m, abs=2e-5) for m in moves(before)[59::1440])
+        assert check_bars(after) == []
+    # Both symbols moved together: what happened in the same minute still does.
+    joint, fake_joint = (sorted(np.add(moves(m[0]), moves(m[1]))) for m in (real, fake))
+    assert np.allclose(joint, fake_joint, atol=5e-5)
+    assert shuffle_bars(real, seed=1) == fake
+
+
+def _real_trades(bars: list[Bar], starts: list[int], held: int) -> list[Trade]:
+    return [
+        _trade(0, 0, 0).model_copy(
+            update={"entry_time": bars[s].bucket_end, "exit_time": bars[s + held].bucket_end}
+        )
+        for s in starts
+    ]
+
+
+def test_random_entries_spot_skill_and_its_absence() -> None:
+    bars = _walk(3000)
+    opens = [float(b.open) for b in bars]
+    gains = sorted(range(2900), key=lambda i: opens[i + 21] / opens[i + 1], reverse=True)
+    skilled = random_entries(
+        _real_trades(bars, gains[:30], 20), [bars], simulations=500, seed=1
+    )
+    assert skilled.p_value == pytest.approx(1 / 501)
+    average = random_entries(
+        _real_trades(bars, list(range(0, 2900, 29)), 20), [bars], simulations=500, seed=1
+    )
+    assert 0.05 < average.p_value < 0.95
+    both = skilled + average
+    assert (both.count, both.observed) == (130, skilled.observed + average.observed)
+
+
+def test_performance_figures() -> None:
+    days = [date(2026, 1, 1) + timedelta(days=i) for i in range(365)]
+    rng = random.Random(2)
+    market = [rng.gauss(0, 0.01) for _ in days]
+    half = performance(days, [r / 2 for r in market], market)
+    assert half.sharpe == pytest.approx(performance(days, market, market).sharpe)
+    assert half.information_ratio == pytest.approx(0, abs=1e-6)
+
+    dip = [0.0] * 365
+    dip[10], dip[100] = -0.5, 1.5
+    result = performance(days, dip, market)
+    assert result.total == pytest.approx(0.25)
+    assert result.drawdown == pytest.approx(0.5)
+    # From the last high until the new one, then flat at the new high.
+    assert result.days_under_water == 90
+
+
+def test_check_bars_finds_a_split_and_bad_prices() -> None:
+    bars = _walk(300)
+    assert check_bars(bars) == []
+    split = bars + [_bar(300 + i, "50", "50") for i in range(5)]
+    assert len(check_bars(split)) == 1
+    assert "split" in check_bars(split)[0]
+    broken = [*bars[:5], replace(bars[5], low=Decimal(0)), *bars[6:]]
+    assert "imposibles" in check_bars(broken)[0]
+
+
+def test_walk_forward_only_looks_back(tmp_path: Path) -> None:
+    def period(result: float) -> PeriodResult:
+        rng = random.Random(3)
+        returns = [result + rng.gauss(0, 0.0001) for _ in range(30)]
+        days = [date(2026, 1, 1) + timedelta(days=i) for i in range(30)]
+        job = Job(tmp_path, ("AAPL",), START, START, 1, 0, allow_short=True)
+        empty = ReplayResult()
+        return PeriodResult(job, empty, empty, empty, days, returns, returns, luck={})
+
+    variants = {
+        5: [period(0.01), period(-0.01), period(-0.01)],
+        60: [period(-0.01), period(0.03), period(0.02)],
+    }
+    chosen, result = _walk_forward(variants)
+    assert chosen == [5, 60]  # the first pick is wrong, because it couldn't know
+    assert result.total == pytest.approx(0.99**30 * 1.02**30 - 1, abs=0.01)

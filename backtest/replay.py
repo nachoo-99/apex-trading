@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from connectors.dry_run import DryRunConnector
 from execution import ExecutionEngine
 from learning import RegimeDetector
-from models import Order, Side, Signal, SignalAction, Trade
+from models import Order, Side, Trade
 from risk import RiskEngine
 from risk.circuit_breaker import RiskCircuitBreaker
 from strategies import build_enabled_strategies
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from config import Settings
-    from execution.engine import ExecutionResult
     from feeds.aggregator import Bar
     from strategies.features import FeatureValues
 
@@ -49,8 +48,11 @@ class Clock:
 
 
 class _Connector(DryRunConnector):
-    def __init__(self, clock: Clock, cost_bps: Decimal, cash: Decimal) -> None:
+    def __init__(
+        self, clock: Clock, cost_bps: Decimal, cash: Decimal, *, supports_short: bool
+    ) -> None:
         super().__init__(starting_cash=cash)
+        self.supports_short = supports_short
         self._clock = clock
         self._cost = cost_bps / _BPS
 
@@ -72,19 +74,6 @@ class _RiskEngine(RiskEngine):
 
     def _now(self) -> datetime:
         return self._clock.now
-
-
-class _ExecutionEngine(ExecutionEngine):
-    def __init__(self, *, allow_short: bool, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self._allow_short = allow_short
-
-    async def process_signal(
-        self, signal: Signal, *, reference_price: Decimal
-    ) -> ExecutionResult:
-        if signal.action == SignalAction.ENTER_SHORT and not self._allow_short:
-            return self._drop(signal, "short_not_supported")
-        return await super().process_signal(signal, reference_price=reference_price)
 
 
 class SharedFeatures:
@@ -160,7 +149,9 @@ class Replay:
                 update={"max_consecutive_losses": _NO_LIMIT, "max_drawdown_pct": Decimal(1)}
             )
             risk = risk.model_copy(update={"rules": rules})
-        self._connector = _Connector(self._clock, Decimal(str(cost_bps)), cash)
+        self._connector = _Connector(
+            self._clock, Decimal(str(cost_bps)), cash, supports_short=allow_short
+        )
         self._risk = _RiskEngine(self._clock, risk, breaker=self._breaker)
         record = self._risk.record_trade_result
 
@@ -175,8 +166,7 @@ class Replay:
             for strategy in strategies:
                 strategy.features = shared.like(strategy.features)
             regime._features = shared.like(regime._features)
-        self._engine = _ExecutionEngine(
-            allow_short=allow_short,
+        self._engine = ExecutionEngine(
             connector=self._connector,
             risk_engine=self._risk,
             strategies=strategies,

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import random
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from learning.meta_learner import MetaLearner
 
@@ -16,6 +19,7 @@ if TYPE_CHECKING:
     from models import Trade
 
 _RESAMPLES = 2000
+_NOISE = 1e-12  # a spread below this is rounding, not risk
 
 
 def net_bps(trade: Trade) -> float:
@@ -58,6 +62,53 @@ def _interval(days: list[tuple[float, int]]) -> tuple[float, float]:
         means.append(sum(s for s, _ in sample) / sum(n for _, n in sample))
     means.sort()
     return means[int(_RESAMPLES * 0.025)], means[int(_RESAMPLES * 0.975)]
+
+
+@dataclass(slots=True, frozen=True)
+class Performance:
+    """Yearly figures from daily returns. Idle cash earns nothing here."""
+
+    total: float
+    yearly: float
+    sharpe: float
+    drawdown: float
+    days_under_water: int  # longest wait, in calendar days, for a new high
+    information_ratio: float  # yearly return the benchmark doesn't explain, per unit of risk
+
+
+def performance(
+    days: Sequence[date], returns: Sequence[float], benchmark: Sequence[float]
+) -> Performance:
+    own, other = np.asarray(returns), np.asarray(benchmark)
+    span = (days[-1] - days[0]).days + 1
+    per_year = len(days) / span * 365.25  # 252 for stocks, 365 for crypto
+    total = float(np.prod(1 + own)) - 1
+    # What is left after taking out the part that moves with the benchmark. The
+    # bot is mostly in cash, so subtracting the benchmark whole would be unfair.
+    beta = float(np.cov(own, other)[0, 1] / other.var(ddof=1)) if other.std() > 0 else 0.0
+    equity = np.cumprod(1 + own)
+    return Performance(
+        total=total,
+        yearly=(1 + total) ** (365.25 / span) - 1,
+        sharpe=_ratio(own, per_year),
+        drawdown=max_drawdown([1.0, *equity]),
+        days_under_water=_days_under_water(days, equity),
+        information_ratio=_ratio(own - beta * other, per_year),
+    )
+
+
+def _ratio(returns: np.ndarray, per_year: float) -> float:
+    spread = returns.std(ddof=1)
+    return float(returns.mean() / spread * math.sqrt(per_year)) if spread > _NOISE else 0.0
+
+
+def _days_under_water(days: Sequence[date], equity: np.ndarray) -> int:
+    peak, since, longest = 1.0, days[0], 0
+    for day, value in zip(days, equity, strict=True):
+        if value >= peak:
+            peak, since = value, day
+        longest = max(longest, (day - since).days)
+    return longest
 
 
 def max_drawdown(equity: Sequence[float]) -> float:

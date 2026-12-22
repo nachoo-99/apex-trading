@@ -55,7 +55,7 @@ def download(symbol: str, start: str, end: str, out: Path) -> int:
         "start": start,
         "end": end,
         "limit": "10000",
-        "adjustment": "split",
+        "adjustment": "all",  # splits and dividends, or ex-dates would look like losses
         "feed": "sip",  # every US exchange; free when older than 15 minutes
     }
     target = out / f"{symbol}-1m.csv.gz"

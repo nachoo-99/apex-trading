@@ -16,6 +16,7 @@ import gzip
 import io
 import re
 import zipfile
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import pairwise
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 MINUTE = timedelta(minutes=1)
+SUSPICIOUS_JUMP = 0.2
 _MONTH = re.compile(r"-(\d{4}-\d{2})\.")  # in the name of Binance's monthly files
 
 
@@ -130,3 +132,31 @@ def merge(series: Sequence[Sequence[Bar]]) -> list[tuple[Bar, Bar]]:
     ]
     by_close = attrgetter("bucket_end", "symbol")
     return sorted(pairs, key=lambda pair: by_close(pair[0]))
+
+
+def check_bars(bars: Sequence[Bar]) -> list[str]:
+    """Problems that would invent or hide profits. Empty when the prices look sane."""
+    problems = []
+    broken = sum(
+        not 0 < b.low <= min(b.open, b.close) <= max(b.open, b.close) <= b.high for b in bars
+    )
+    if broken:
+        problems.append(f"{broken} velas con precios imposibles")
+    jumps = [
+        after
+        for before, after in pairwise(bars)
+        if abs(float(after.open / before.close) - 1) > SUSPICIOUS_JUMP
+    ]
+    if jumps:
+        first = f"{jumps[0].bucket_start:%Y-%m-%d}"
+        problems.append(
+            f"{len(jumps)} saltos de más de {SUSPICIOUS_JUMP:.0%} entre velas, el primero el "
+            f"{first}: confirmar que sea una noticia y no un split sin ajustar"
+        )
+    per_day = Counter(b.bucket_start.date() for b in bars)
+    if per_day:
+        usual = Counter(per_day.values()).most_common(1)[0][0]
+        short = sum(count < usual * 0.5 for count in list(per_day.values())[1:-1])
+        if short:
+            problems.append(f"{short} días con menos de la mitad de las velas")
+    return problems
