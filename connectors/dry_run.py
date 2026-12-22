@@ -17,7 +17,8 @@ Simulation rules
   the same id returns the stored order and does NOT double-fill, mirroring the
   real connectors' ``get_order_by_client_id`` guard (fault-tolerance rule 3).
 * **In-memory book** — positions and cash are tracked locally and updated by
-  each fill. Starting cash is configurable (``DRY_RUN_CASH``, 100000).
+  each fill. Starting cash is configurable (``DRY_RUN_CASH``, 100000). On boot
+  :meth:`restore` rebuilds the book from the fills stored in Postgres.
 * **Synthetic quotes** — :meth:`stream_prices` emits a gentle random walk per
   symbol so the feed → aggregator → strategy → execution pipeline produces
   real bars and signals during a demo.
@@ -90,6 +91,7 @@ class DryRunConnector(BrokerConnector):
     """Credential-free, network-free broker simulation."""
 
     name = "dry_run"
+    simulated = True
 
     def __init__(
         self,
@@ -132,6 +134,40 @@ class DryRunConnector(BrokerConnector):
                 self._log.warning("dry_run.data_disconnect_failed", error=str(exc))
         self._connected = False
         self._log.info("dry_run.disconnected")
+
+    async def restore(self, orders: Sequence[Order]) -> int:
+        """Rebuild positions, cash and high-water mark after a restart.
+
+        ``orders`` are the simulated fills from the ledger, oldest first.
+        Orders already in the book are skipped.
+        """
+        restored = 0
+        for order in orders:
+            price = order.average_fill_price
+            if (
+                order.client_order_id in self._orders
+                or price is None
+                or order.filled_quantity <= 0
+            ):
+                continue
+            self._apply_fill(
+                order.symbol,
+                order.side,
+                order.filled_quantity,
+                price,
+                filled_at=order.filled_at,
+            )
+            self._orders[order.client_order_id] = order
+            await self.get_equity()  # moves the high-water mark
+            restored += 1
+        if restored:
+            self._log.info(
+                "dry_run.restored",
+                orders=restored,
+                cash=str(self._cash),
+                open_positions=len(self._positions),
+            )
+        return restored
 
     # ---- price helpers --------------------------------------------------
 
@@ -196,7 +232,13 @@ class DryRunConnector(BrokerConnector):
     # ---- book-keeping ---------------------------------------------------
 
     def _apply_fill(
-        self, symbol: str, side: Side, quantity: Decimal, price: Decimal
+        self,
+        symbol: str,
+        side: Side,
+        quantity: Decimal,
+        price: Decimal,
+        *,
+        filled_at: datetime | None = None,
     ) -> None:
         symbol = symbol.upper()
         signed = quantity if side == Side.BUY else -quantity
@@ -204,6 +246,8 @@ class DryRunConnector(BrokerConnector):
         pos = self._positions.get(symbol)
         if pos is None:
             pos = _SimPosition(symbol)
+            if filled_at is not None:
+                pos.opened_at = filled_at
             self._positions[symbol] = pos
 
         old_qty = pos.quantity

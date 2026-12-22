@@ -86,6 +86,7 @@ class RiskCircuitBreaker:
         self._last_event: RiskTripEvent | None = None
         self._lock = asyncio.Lock()
         self._listeners: list[TripListener] = []
+        self._reset_listeners: list[Callable[[], None]] = []
 
     # ---- state ----------------------------------------------------------
 
@@ -110,6 +111,10 @@ class RiskCircuitBreaker:
     def on_trip(self, listener: TripListener) -> None:
         """Register a synchronous listener fired on every trip."""
         self._listeners.append(listener)
+
+    def on_reset(self, listener: Callable[[], None]) -> None:
+        """Register a synchronous listener fired when an operator re-arms."""
+        self._reset_listeners.append(listener)
 
     # ---- transitions ----------------------------------------------------
 
@@ -177,6 +182,8 @@ class RiskCircuitBreaker:
                 return
             self._state = RiskCircuitState.ARMED
         logger.warning("risk_circuit.manually_reset", operator=operator)
+        for listener in self._reset_listeners:
+            listener()
 
     # ---- guards ---------------------------------------------------------
 

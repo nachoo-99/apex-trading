@@ -230,10 +230,13 @@ sudo systemctl restart apex-trading
 
 **Resetear el risk breaker después de un disparo:**
 ```bash
-docker exec apex-trader python -c "from risk.circuit_breaker import *; import asyncio; asyncio.run(ops_reset())"
+curl -X POST http://127.0.0.1:8000/breaker/reset \
+  -H "Authorization: Bearer $APEX_DASHBOARD_TOKEN" \
+  -H "Content-Type: application/json" -d '{"operator":"tu-nombre"}'
 ```
-(O hacé POST a `http://<PUBLIC_IP>:8000/risk/reset` desde el dashboard una vez
-tengas UI de admin — hoy se hace vía CLI o directamente en el objeto).
+Con el freno disparado por pérdidas seguidas o por drawdown el bot no abre
+posiciones nuevas, pero sigue cerrando las que tiene. El reset también pone en
+cero la racha de pérdidas y los cooldowns.
 
 **Rotar logs:** Docker ya está configurado (25 MB × 5 files por container en
 `cloud-init.yaml`). Para purgar manualmente:

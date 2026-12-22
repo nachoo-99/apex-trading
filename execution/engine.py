@@ -9,8 +9,12 @@ Key properties:
   ``get_order_by_client_id`` endpoint and heal the ledger.
 * **Observable failures**: repo errors are logged + counted, not silently
   suppressed. A DB outage becomes a risk event, not ghost orders.
-* **Dry-run honouring**: when ``settings.dry_run=True``, orders are built,
-  logged, and persisted, but :meth:`BrokerConnector.place_order` is skipped.
+* **Dry-run honouring**: when ``settings.dry_run=True``, orders only go to a
+  connector that declares itself ``simulated``. With any other connector they
+  are built, logged and persisted, but never placed.
+* **Trade recording**: every fill, immediate or polled, goes through
+  :meth:`ExecutionEngine._settle`, which stores the round-trip, updates the
+  ledger position and feeds losses to the risk engine.
 * **Failure-tolerant**: risk rejections and broker errors don't crash the
   engine — they're logged, counted, and the signal is dropped.
 """
@@ -26,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import structlog
 
 from connectors import BrokerConnector, ConnectorError
+from execution.trade_book import ENTRY_ACTIONS, TradeBook
 from models import (
     AccountSnapshot,
     MarketRegime,
@@ -37,6 +42,7 @@ from models import (
     Signal,
     SignalAction,
     TimeInForce,
+    Trade,
 )
 
 if TYPE_CHECKING:
@@ -60,6 +66,16 @@ class _Repo(Protocol):
     async def upsert_order(self, order: Order) -> None: ...
 
     async def get_open_positions(self) -> list[Position]: ...
+
+    async def upsert_position(self, position: Position) -> None: ...
+
+    async def close_position(self, symbol: str) -> None: ...
+
+    async def get_signal(self, signal_id: Any) -> Signal | None: ...
+
+    async def record_fill(self, order: Order, trades: list[Trade]) -> None: ...
+
+    async def get_open_trades(self, *, simulated: bool) -> list[Trade]: ...
 
     async def get_open_orders(self) -> list[Order]: ...
 
@@ -130,12 +146,39 @@ class ExecutionEngine:
         self._regime_provider = regime_provider
         self._signal_filter = signal_filter
         self._dry_run = dry_run
+        self._simulated = bool(getattr(connector, "simulated", False))
+        self._trades = TradeBook()
         self._cached_account: AccountSnapshot | None = None
         self._cached_account_at: float = 0.0
         # Tight default: 1s keeps equity fresh across rapid-fire bars.
         # Operators can relax it for high-freq strategies via settings.
         self._account_ttl = max(0.0, float(account_cache_ttl_seconds))
         self._lock = asyncio.Lock()
+
+    # ---- open trades ----------------------------------------------------
+
+    async def load_open_trades(self) -> int:
+        """Load the round-trips that were open when the process stopped.
+
+        A trade whose symbol the broker no longer holds was closed outside the
+        bot. It is left out, so its exit can't open a position by accident.
+        """
+        if self._repo is None:
+            return 0
+        trades = await self._repo.get_open_trades(simulated=self._simulated)
+        self._trades.load(trades)
+        held = {p.symbol for p in await self._connector.get_positions() if not p.is_flat}
+        orphans = {
+            t.symbol
+            for t in trades
+            if t.symbol not in held and self._trades.net_quantity(t.symbol) != 0
+        }
+        if orphans:
+            logger.warning("execution.open_trades_without_position", symbols=sorted(orphans))
+            trades = [t for t in trades if t.symbol not in orphans]
+            self._trades.load(trades)
+        logger.info("execution.open_trades_loaded", count=len(trades))
+        return len(trades)
 
     # ---- startup recovery ----------------------------------------------
 
@@ -189,10 +232,11 @@ class ExecutionEngine:
                         "filled_quantity": broker.filled_quantity,
                         "average_fill_price": broker.average_fill_price,
                         "submitted_at": broker.submitted_at or order.submitted_at,
+                        "filled_at": broker.filled_at,
                         "updated_at": datetime.now(tz=UTC),
                     }
                 )
-                await self._safe_upsert_order(merged, context="recovery")
+                await self._settle(merged, await self._signal_for(order), context="recovery")
                 healed += 1
                 logger.info(
                     "execution.recovery.healed",
@@ -234,6 +278,9 @@ class ExecutionEngine:
         the restart. Calling this after resync_orders_on_startup restores
         the correct long/short state so exits work on the first bar.
 
+        Where open trades are known, only the strategy that owns each one is
+        seeded. A position without trades is given to every strategy.
+
         Returns the number of positions seeded.
         """
         try:
@@ -247,7 +294,8 @@ class ExecutionEngine:
             if pos.quantity == 0:
                 continue
             side = Side.BUY if pos.quantity > 0 else Side.SELL
-            self.acknowledge_fill(pos.symbol, side)
+            if not self._trades.for_symbol(pos.symbol):
+                self.acknowledge_fill(pos.symbol, side)
             logger.info(
                 "execution.seed_state.seeded",
                 symbol=pos.symbol,
@@ -255,6 +303,12 @@ class ExecutionEngine:
                 qty=str(pos.quantity),
             )
             seeded += 1
+
+        for strategy in self._strategies:
+            for symbol in strategy.symbols:
+                trade = self._trades.get(strategy.context.strategy_id, symbol)
+                if trade is not None:
+                    strategy.acknowledge_fill(symbol, trade.side)
 
         if seeded:
             logger.info("execution.seed_state.completed", seeded=seeded)
@@ -267,16 +321,21 @@ class ExecutionEngine:
 
         Runs every few seconds during live trading so fills, cancellations, and
         rejections are reflected immediately — without waiting for the next startup
-        recovery. Calls acknowledge_fill() when a fill is detected so strategies
-        and the account cache stay in sync.
+        recovery. Fills are settled: the trade is recorded and the strategy, the
+        ledger and the account cache are brought in sync.
 
         Returns the number of orders whose status changed.
         """
         if self._repo is None:
             return 0
+        # Same lock as process_signal: otherwise an order that is persisted but
+        # not placed yet would look unknown to the broker and be REJECTED.
+        async with self._lock:
+            return await self._poll_pending_orders(self._repo)
 
+    async def _poll_pending_orders(self, repo: _Repo) -> int:
         try:
-            open_orders = await self._repo.get_open_orders()
+            open_orders = await repo.get_open_orders()
         except Exception as exc:
             logger.warning("execution.fill_poll.fetch_failed", error=str(exc))
             return 0
@@ -303,7 +362,7 @@ class ExecutionEngine:
                     "status": OrderStatus.REJECTED,
                     "updated_at": datetime.now(tz=UTC),
                 })
-                await self._safe_upsert_order(updated, context="fill_poll")
+                await self._settle(updated, await self._signal_for(order), context="fill_poll")
                 resolved += 1
                 continue
 
@@ -319,7 +378,10 @@ class ExecutionEngine:
                 "filled_at": broker.filled_at,
                 "updated_at": datetime.now(tz=UTC),
             })
-            await self._safe_upsert_order(merged, context="fill_poll")
+            if not await self._settle(
+                merged, await self._signal_for(order), context="fill_poll"
+            ):
+                continue
             resolved += 1
 
             if broker.status == OrderStatus.FILLED:
@@ -330,7 +392,6 @@ class ExecutionEngine:
                     filled_qty=str(broker.filled_quantity),
                     avg_price=str(broker.average_fill_price),
                 )
-                self.acknowledge_fill(order.symbol, order.side)
 
         return resolved
 
@@ -366,8 +427,20 @@ class ExecutionEngine:
             account = await self._get_account()
             positions = await self._get_positions()
 
+            # Exits close what this strategy opened, not the whole position,
+            # which another strategy may share.
+            candidate = signal
+            if signal.action in ENTRY_ACTIONS:
+                if self._trades.get(signal.strategy_id, signal.symbol) is not None:
+                    return self._drop(signal, "already_in_position")
+            else:
+                exit_qty = self._exit_quantity(signal, positions)
+                if exit_qty <= 0:
+                    return self._drop(signal, "nothing_to_exit")
+                candidate = signal.model_copy(update={"quantity_hint": exit_qty})
+
             decision = self._risk.check(
-                signal,
+                candidate,
                 account=account,
                 positions=positions,
                 reference_price=reference_price,
@@ -386,6 +459,7 @@ class ExecutionEngine:
                     rule=decision.rejections[0].rule if decision.rejections else None,
                     message=reasons,
                 )
+                self._restore_exit_state(signal)
                 return ExecutionResult(
                     signal=signal,
                     rejected=True,
@@ -427,6 +501,7 @@ class ExecutionEngine:
                     qty=str(order.quantity),
                     notional=str(order.quantity * reference_price),
                 )
+                self._restore_exit_state(signal)
                 return ExecutionResult(signal=signal, reason="below_min_notional")
 
             # CRITICAL: persist with PENDING status BEFORE hitting the broker.
@@ -440,13 +515,14 @@ class ExecutionEngine:
                     client_order_id=str(order.client_order_id),
                     symbol=order.symbol,
                 )
+                self._restore_exit_state(signal)
                 return ExecutionResult(
                     signal=signal,
                     order=None,
                     reason="pre_write_failed",
                 )
 
-            if self._dry_run:
+            if self._dry_run and not self._simulated:
                 logger.info(
                     "execution.dry_run_order",
                     client_order_id=str(order.client_order_id),
@@ -474,7 +550,7 @@ class ExecutionEngine:
                 )
                 return ExecutionResult(signal=signal, order=order, reason=str(exc))
 
-            await self._safe_upsert_order(submitted, context="post_submit")
+            await self._settle(submitted, signal, context="post_submit")
             await self._safe_publish_order(submitted)
 
             logger.info(
@@ -485,6 +561,124 @@ class ExecutionEngine:
                 status=submitted.status.value,
             )
             return ExecutionResult(signal=signal, order=submitted, submitted=True)
+
+    # ---- fills ----------------------------------------------------------
+
+    async def _settle(self, order: Order, signal: Signal | None, *, context: str) -> bool:
+        """Store the broker's latest word on ``order`` and everything it implies.
+
+        Returns False when a fill could not be persisted. Nothing changes in
+        memory then, and the order row stays open so the poller retries it.
+        """
+        if not order.is_terminal():
+            await self._safe_upsert_order(order, context=context)
+            return True
+
+        if order.filled_quantity <= 0:
+            # Rejected, cancelled or expired without a fill.
+            await self._safe_upsert_order(order, context=context)
+            if signal is not None:
+                self._sync_strategy_state(signal)
+            return True
+
+        if signal is None:
+            logger.warning(
+                "execution.fill_without_signal",
+                client_order_id=str(order.client_order_id),
+                symbol=order.symbol,
+            )
+            await self._safe_upsert_order(order, context=context)
+        else:
+            outcome = self._trades.plan(order, signal)
+            if self._repo is not None:
+                try:
+                    await self._repo.record_fill(order, outcome.trades)
+                except Exception as exc:
+                    logger.error(
+                        "execution.record_fill_failed",
+                        context=context,
+                        client_order_id=str(order.client_order_id),
+                        error=str(exc),
+                    )
+                    return False
+            self._trades.commit(outcome)
+            self._sync_strategy_state(signal)
+            if outcome.closed is not None:
+                logger.info(
+                    "execution.trade_closed",
+                    strategy=outcome.closed.strategy_id,
+                    symbol=outcome.closed.symbol,
+                    realized_pnl=str(outcome.closed.realized_pnl),
+                )
+                self._risk.record_trade_result(outcome.closed)
+
+        self._cached_account_at = 0.0  # force refresh on next _get_account
+        await self._sync_ledger_position(order.symbol)
+        return True
+
+    async def _signal_for(self, order: Order) -> Signal | None:
+        if self._repo is None or order.signal_id is None:
+            return None
+        try:
+            return await self._repo.get_signal(order.signal_id)
+        except Exception as exc:
+            logger.warning("execution.signal_fetch_failed", error=str(exc))
+            return None
+
+    async def _sync_ledger_position(self, symbol: str) -> None:
+        """Copy the broker position now instead of waiting for the reconciler."""
+        if self._repo is None:
+            return
+        try:
+            for position in await self._connector.get_positions():
+                if position.symbol == symbol and not position.is_flat:
+                    await self._repo.upsert_position(position)
+                    return
+            await self._repo.close_position(symbol)
+        except Exception as exc:
+            logger.warning("execution.position_sync_failed", symbol=symbol, error=str(exc))
+
+    def _exit_quantity(self, signal: Signal, positions: list[Position]) -> Decimal:
+        held = next((p.quantity for p in positions if p.symbol == signal.symbol), Decimal("0"))
+        closes_long = signal.action == SignalAction.EXIT_LONG
+        closable = max(held if closes_long else -held, Decimal("0"))
+
+        trade = self._trades.get(signal.strategy_id, signal.symbol)
+        if trade is None:
+            # Positions older than trade recording have no owner: any strategy
+            # may close them. Otherwise they belong to another strategy.
+            return Decimal("0") if self._trades.for_symbol(signal.symbol) else closable
+        if (trade.side == Side.BUY) != closes_long:
+            return Decimal("0")
+        if held == self._trades.net_quantity(signal.symbol):
+            return trade.entry_quantity
+        # The broker holds something else (e.g. a manual trade): never sell more
+        # than there is.
+        return min(trade.entry_quantity, closable)
+
+    def _sync_strategy_state(self, signal: Signal) -> None:
+        """Set the strategy's side to that of its open trade, or flat."""
+        trade = self._trades.get(signal.strategy_id, signal.symbol)
+        for strategy in self._strategies:
+            if strategy.context.strategy_id == signal.strategy_id:
+                strategy.acknowledge_fill(signal.symbol, trade.side if trade else None)
+
+    def _restore_exit_state(self, signal: Signal) -> None:
+        """Strategies go flat when they emit an exit. Undo it if none was sent,
+        or the position would never be closed."""
+        if signal.action not in ENTRY_ACTIONS:
+            self._sync_strategy_state(signal)
+
+    def _drop(self, signal: Signal, reason: str) -> ExecutionResult:
+        logger.info(
+            "execution.signal_dropped",
+            symbol=signal.symbol,
+            strategy=signal.strategy_id,
+            action=signal.action.value,
+            reason=reason,
+        )
+        self._sync_strategy_state(signal)
+        return ExecutionResult(signal=signal, rejected=True, reason=reason)
 
     # ---- helpers --------------------------------------------------------
 
