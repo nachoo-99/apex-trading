@@ -2,9 +2,10 @@
 # Encrypted backup of everything APEX needs to live on another machine:
 # database, .env, trained models and the versions in use.
 #
-# Runs every hour from cron (scripts/install.sh). Manual run:
+# Runs every 2 hours from cron (scripts/install.sh): hourly would go over the
+# 10,000 monthly writes and listings of the free storage plan. Manual run:
 #   sudo /opt/apex-trading/scripts/backup_offsite.sh
-# Keeps 48 hourly, 90 daily and every monthly copy (1200 = a hundred years).
+# Keeps the last 48, 90 daily and every monthly copy (1200 = a hundred years).
 set -euo pipefail
 umask 077
 
@@ -29,7 +30,7 @@ on_error() {
 }
 trap on_error ERR
 
-# One at a time: a slow upload must not overlap the next hour's run.
+# One at a time: a slow upload must not overlap the next run.
 exec 9>/run/lock/apex-backup.lock
 flock -n 9 || { echo "another backup is running"; exit 0; }
 
@@ -57,12 +58,14 @@ docker inspect apex-timescaledb --format '{{.Config.Image}}' > "$STAGE/timescale
 git rev-parse HEAD > "$STAGE/commit"
 
 restic backup --quiet --host apex --tag apex "$STAGE"
-restic forget --quiet --host apex --tag apex \
-    --keep-hourly 48 --keep-daily 90 --keep-monthly 1200
-# Freeing space re-uploads data, so do it once a week.
-if [ "$(date +%u%H)" = 703 ]; then
-    restic prune --quiet
-    restic check --quiet
+# Clean up in the first run of the day, and free the space on Sundays.
+if [ "$(date +%H)" -lt 2 ]; then
+    restic forget --quiet --host apex --tag apex \
+        --keep-last 48 --keep-daily 90 --keep-monthly 1200
+    if [ "$(date +%u)" = 7 ]; then
+        restic prune --quiet
+        restic check --quiet
+    fi
 fi
 rm -rf "${STAGE:?}"
 echo "$(date -Is) backup ok"

@@ -96,14 +96,14 @@ cd "$APEX_DIR"
 
 # --- Backup destination -----------------------------------------------------
 if [ ! -f "$BACKUP_ENV" ]; then
-    say "Backups cifrados fuera de esta máquina (Backblaze B2, ver MUDANZA.md)"
+    say "Backups cifrados fuera de esta máquina (ver MUDANZA.md)"
     [ "$MODE" = restore ] || echo "Si todavía no tenés la cuenta, apretá Enter y sumalos después."
-    ask endpoint "Endpoint del bucket (ej. s3.us-west-004.backblazeb2.com)"
+    ask endpoint "Endpoint (con Tigris: t3.storage.dev)"
 fi
 if [ ! -f "$BACKUP_ENV" ] && { [ -n "$endpoint" ] || [ "$MODE" = restore ]; }; then
     ask bucket "Nombre del bucket"
-    ask key_id "keyID de Backblaze"
-    ask app_key "applicationKey (no se ve al pegarla)" secret
+    ask key_id "Access Key ID"
+    ask app_key "Secret Access Key (no se ve al pegarla)" secret
     [ -n "$endpoint" ] && [ -n "$bucket" ] && [ -n "$key_id" ] && [ -n "$app_key" ] || die "faltan datos del backup"
     if [ "$MODE" = restore ]; then
         ask password "Contraseña de los backups (no se ve al pegarla)" secret
@@ -115,7 +115,7 @@ if [ ! -f "$BACKUP_ENV" ] && { [ -n "$endpoint" ] || [ "$MODE" = restore ]; }; t
   CONTRASEÑA DE LOS BACKUPS:  $password
 
   Guardala ahora en tu gestor de contraseñas, junto con el endpoint, el
-  bucket, el keyID y la applicationKey. Sin ella nadie puede abrir los backups, vos tampoco.
+  bucket, el Access Key ID y el Secret Access Key. Sin ella nadie puede abrir los backups, vos tampoco.
 
 MSG
         ask ok "Escribí GUARDADA para seguir"
@@ -129,6 +129,12 @@ MSG
             printf 'export RESTIC_PASSWORD=%q\n' "$password"
             printf 'export AWS_ACCESS_KEY_ID=%q\n' "$key_id"
             printf 'export AWS_SECRET_ACCESS_KEY=%q\n' "$app_key"
+            # Tigris rejects path-style URLs, so put the bucket in the host.
+            # Living here, it also covers restic commands typed by hand.
+            echo 'restic() { command restic -o s3.bucket-lookup=dns "$@"; }'
+            case "$endpoint" in
+                *storage.dev | *r2.cloudflarestorage.com) echo 'export AWS_DEFAULT_REGION=auto' ;;
+            esac
         } > "$BACKUP_ENV"
     )
 fi
@@ -175,10 +181,10 @@ docker compose -f docker-compose.slim.yml up -d --build
 
 chmod +x scripts/backup_offsite.sh scripts/restore.sh
 if [ -f "$BACKUP_ENV" ]; then
-    say "Backup automático cada hora"
+    say "Backup automático cada 2 horas"
     cat > /etc/cron.d/apex-offsite-backup <<CRON
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-17 * * * * root APEX_DIR=$APEX_DIR BACKUP_ENV=$BACKUP_ENV $APEX_DIR/scripts/backup_offsite.sh 2>&1 | logger -t apex-backup
+17 */2 * * * root APEX_DIR=$APEX_DIR BACKUP_ENV=$BACKUP_ENV $APEX_DIR/scripts/backup_offsite.sh 2>&1 | logger -t apex-backup
 CRON
     chmod 644 /etc/cron.d/apex-offsite-backup
 fi
