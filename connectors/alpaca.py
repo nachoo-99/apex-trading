@@ -275,6 +275,8 @@ class AlpacaConnector(BrokerConnector):
         than waiting 20 minutes for Bollinger/RSI to fill.
         """
         try:
+            from alpaca.common.enums import Sort  # type: ignore[import-not-found]
+            from alpaca.data.enums import DataFeed  # type: ignore[import-not-found]
             from alpaca.data.historical import StockHistoricalDataClient  # type: ignore[import-not-found]
             from alpaca.data.requests import StockBarsRequest  # type: ignore[import-not-found]
             from alpaca.data.timeframe import TimeFrame  # type: ignore[import-not-found]
@@ -297,9 +299,13 @@ class AlpacaConnector(BrokerConnector):
                 timeframe=TimeFrame.Minute,
                 limit=limit,
                 start=start,
+                # Newest first: the default order would return the *oldest*
+                # bars of the window, a week-old price to warm up with.
+                sort=Sort.DESC,
+                feed=DataFeed.IEX,
             )
             bar_set = data_client.get_stock_bars(req)
-            raw_bars = list(bar_set.data.get(symbol, []))
+            raw_bars = list(reversed(bar_set.data.get(symbol, [])))
             result = []
             for rb in raw_bars:
                 ts = rb.timestamp
