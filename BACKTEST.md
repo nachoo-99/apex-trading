@@ -4,28 +4,49 @@
 
 ## Resultado al 22/12/2026: ninguna variante pasa
 
-| | Acciones, velas de 1 hora | Cripto, velas de 4 horas |
+| Velas | Acciones | Cripto |
 |---|---|---|
-| Resultado en dos años, con costos | +5,4% | -5,4% |
-| Sharpe del bot | 1,20 | -0,74 |
-| Sharpe de comprar y esperar | 0,59 | -0,27 |
-| Peor caída | 1,8% | 7,8% |
-| Azar 1, ganancias diarias (p) | 0,046 | 0,848 |
-| Azar 2, precios mezclados (p) | 0,032 | 0,617 |
-| Azar 3, entradas en cualquier momento (p) | 0,290 | 0,914 |
-| Walk-forward | +5,4% | -9,5% |
+| 1 minuto | -7,2% | -37,9% |
+| 5 minutos | +0,2% | -33,4% |
+| 15 minutos | +2,7% | -12,9% |
+| 1 hora | +3,5% | -5,9% |
+| 2 horas | +1,4% | sin probar |
+| 4 horas | -1,4% | -5,4% |
+| Comprar y esperar | +31,5% | -48,2% |
 
-Cada columna muestra la mejor de las variantes probadas: tres en acciones (1, 2 y 4 horas) y cinco en cripto (1, 5, 15, 60 y 240 minutos). La p dice cada cuánto el azar da un resultado igual o mejor. Chan pide menos de 0,01. Acá se divide por la cantidad de variantes, porque la mejor de varias siempre parece buena: 0,0033 en acciones y 0,002 en cripto.
+Son los resultados totales de enero de 2025 a noviembre de 2026, con costos y las dos estrategias juntas. Las acciones usan precios de Alpaca y las monedas, de Binance. El bot está casi siempre con la mayor parte en efectivo, y comprar y esperar invierte todo.
 
-**Cripto.** Pierde en las cinco variantes, y cuanto más corta la vela, peor: -37,9% con velas de 1 minuto, por la cantidad de operaciones y sus comisiones.
+**La mejor variante no se distingue del azar.** Es acciones con velas de una hora:
 
-**Acciones.** La ganancia con velas de una hora es una pista y no alcanza como prueba. Con velas de 2 y 4 horas el bot pierde.
+| Prueba | Resultado | ¿Pasa? |
+|---|---|---|
+| Sharpe contra comprar y esperar | 0,81 contra 0,76 | Sí |
+| Walk-forward | +2,6% | Sí |
+| Azar 1, ganancias diarias | p = 0,131 | No |
+| Azar 3, entradas en cualquier momento | p = 0,608 | No |
 
-**La pista está en una de las dos estrategias.** Con velas de una hora, el azar iguala a reversión a la media el 1,7% de las veces en acciones y el 1,3% en cripto. A momentum lo iguala el 75,8% y el 68,7%. Son 112 y 98 trades, y después de costos el resultado medio todavía puede ser cero. Es una hipótesis para probar con datos nuevos, no un resultado.
+La p dice cada cuánto el azar da un resultado igual o mejor. Chan pide menos de 0,01. Acá se divide por la cantidad de variantes, porque la mejor de varias siempre parece buena: con seis, 0,0017. La prueba 2 no se corrió porque las otras dos ya fallaron.
 
-**El modelo de aprendizaje no ayuda.** En cripto con velas de 1 minuto, entrenado con 2025 y probado con 2026, los trades que aprueba pierden 22,6 bps en promedio en reversión a la media, contra 21,6 de todos. En acciones no llega a los 500 trades que necesita.
+### Reversión a la media sola: descartada
 
-Supuestos: 11 bps por cada compra o venta en cripto (0,10% de comisión más deslizamiento) y 2 bps en acciones. Las acciones salen de Yahoo, que no ajusta por dividendos. Falta repetirlas con Alpaca.
+Un adelanto con precios de Yahoo sugería que esta estrategia, con velas de una hora, le ganaba al azar en acciones y en cripto. Se probó sola, sin cambiarle nada:
+
+| Prueba | Resultado | El azar la iguala o supera |
+|---|---|---|
+| Acciones, 2025 y 2026, precios de Alpaca | 0,0% | 24% de las veces |
+| Cripto, septiembre de 2020 a diciembre de 2024 | -6,1% | 97% de las veces |
+
+La segunda es la que decide, porque son años que no se usaron para elegirla. La primera usa las mismas fechas que Yahoo, pero arma las velas en punto, como el bot, y no desde las 9:30. Que un cambio así borre la ganancia ya indica que era frágil.
+
+### Una ventaja real que no alcanza para los costos
+
+En acciones con velas de 1 minuto, reversión a la media sí supera al azar (p menor que 0,001 en 4088 trades). Gana 2,1 bps por trade antes de costos, y entrar y salir cuesta unos 4. La mayor parte viene de TTWO, la menos operada de las seis, y de AAPL. En SPY es de 0,4. Parte puede ser un efecto de los precios, que saltan entre la punta compradora y la vendedora sin que se pueda aprovechar.
+
+### El modelo de aprendizaje no ayuda
+
+Entrenado con 2025 y probado con 2026, con velas de 1 minuto, no aprueba un grupo de trades que gane con claridad en ningún caso. El mejor, reversión a la media en acciones, promedia +0,5 bps, con un intervalo de 95% entre -5,5 y +6,7.
+
+Costos supuestos por cada compra o venta: 2 bps en acciones y 11 en cripto (0,10% de comisión más deslizamiento).
 
 ## Por qué no usamos un repositorio de backtesting
 
@@ -69,6 +90,7 @@ python scripts/backtest.py --data data/klines --symbols BTCUSDT ETHUSDT SOLUSDT 
 
 - `--minutes`: largo de las velas a comparar.
 - `--cost-bps`: costo de cada compra o venta. 1 bp es 0,01%.
+- `--strategies`: prueba solo esas, por ejemplo `mean_reversion`.
 - `--simulations`: mercados con precios mezclados para la segunda prueba. Con 500 tarda varios minutos.
 
 Para acciones, `scripts/bajar_precios_alpaca.sh` baja dos años de precios desde el servidor, con las claves que el bot ya tiene, y deja `~/apex-precios.tar`. Descomprimido, sirve como carpeta para `--data`.
