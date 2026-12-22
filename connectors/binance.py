@@ -293,7 +293,9 @@ class BinanceConnector(BrokerConnector):
         binance_type = _TYPE_TO_BINANCE[order.order_type]
         if binance_type not in rules.order_types:
             raise OrderRejectedError(
-                order.client_order_id, f"{binance_type} not allowed on {order.symbol}"
+                order.client_order_id,
+                f"{binance_type} not allowed on {order.symbol}, "
+                f"only {', '.join(sorted(rules.order_types))}",
             )
         params: dict[str, str] = {
             "symbol": order.symbol,
