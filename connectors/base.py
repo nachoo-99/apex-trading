@@ -167,6 +167,13 @@ class BrokerConnector(ABC):
     name: str
     # True only when orders are filled in memory and can't reach a real broker.
     simulated: bool = False
+    # Can hold negative positions. When False the engine drops short entries.
+    supports_short: bool = True
+    # Accepts STOP orders that rest at the broker. When True the engine leaves
+    # one behind every open trade.
+    native_stops: bool = False
+    # Decimals the broker accepts in a quantity.
+    quantity_decimals: int = 4
 
     def __init__(
         self,

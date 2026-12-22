@@ -49,11 +49,17 @@ class TradeBook:
     def get(self, strategy_id: str, symbol: str) -> Trade | None:
         return self._open.get((strategy_id, symbol))
 
+    def all_open(self) -> list[Trade]:
+        return list(self._open.values())
+
     def for_symbol(self, symbol: str) -> list[Trade]:
         return [t for t in self._open.values() if t.symbol == symbol]
 
     def set_stop(self, trade: Trade, stop: Decimal) -> None:
         self._stops[trade.id] = stop
+
+    def stop_for(self, trade: Trade) -> Decimal | None:
+        return self._stops.get(trade.id)
 
     def breached(self, symbol: str, price: Decimal) -> list[tuple[Trade, Decimal]]:
         """Open trades whose stop-loss ``price`` has reached, with that stop."""

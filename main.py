@@ -187,7 +187,9 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
 
     # -- Risk engine + circuit breaker ------------------------------------
     breaker = get_circuit_breaker()
-    engine = RiskEngine(settings.risk, breaker=breaker)
+    engine = RiskEngine(
+        settings.risk, breaker=breaker, quantity_decimals=connector.quantity_decimals
+    )
     BootLogger.risk_initialized(
         max_dd_pct=float(settings.risk.rules.max_drawdown_pct),
         max_positions=settings.risk.rules.max_open_positions,
@@ -837,7 +839,7 @@ def _connector_is_paper(settings: Settings) -> bool:
     if primary == "alpaca":
         return settings.broker.alpaca.paper
     if primary == "binance":
-        return settings.broker.binance.testnet
+        return True  # only simulated environments exist
     return False
 
 

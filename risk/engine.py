@@ -121,8 +121,10 @@ class RiskEngine:
         config: RiskConfig,
         *,
         breaker: RiskCircuitBreaker | None = None,
+        quantity_decimals: int = 4,
     ) -> None:
         self._config = config
+        self._quantity_step = Decimal(1).scaleb(-quantity_decimals)
         self._rules = config.rules
         self._breaker = breaker or get_circuit_breaker()
         self._consecutive_losses = 0
@@ -417,7 +419,8 @@ class RiskEngine:
           quantity implied by ``max_position_size_pct``.
         * Cap at the max.
         * Short entries are floored to whole shares — Alpaca rejects fractional
-          short orders (code 42210000). Long entries allow 4-decimal fractions.
+          short orders (code 42210000). Long entries allow fractions, to the
+          decimals the broker accepts.
         """
         from decimal import ROUND_DOWN
 
@@ -431,7 +434,7 @@ class RiskEngine:
 
         if signal.action == SignalAction.ENTER_SHORT:
             return qty.quantize(Decimal("1"), rounding=ROUND_DOWN)
-        return qty.quantize(Decimal("0.0001"))
+        return qty.quantize(self._quantity_step)
 
     @staticmethod
     def _effective_price(signal: Signal, reference: Decimal) -> Decimal:
