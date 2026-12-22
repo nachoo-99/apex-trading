@@ -1,0 +1,16 @@
+# Applied on top of config/settings.yaml with APEX_PROFILE=binance-demo.
+# Trades simulated money in Binance's demo account.
+
+broker:
+  primary: binance
+  binance:
+    environment: demo
+
+data_feeds:
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT]
+
+strategies:
+  mean_reversion:
+    symbols: [BTCUSDT, ETHUSDT, SOLUSDT]
+  momentum:
+    symbols: [BTCUSDT, ETHUSDT, SOLUSDT]

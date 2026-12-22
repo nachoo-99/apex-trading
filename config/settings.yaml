@@ -22,8 +22,8 @@ broker:
   alpaca:
     paper: true
   binance:
-    testnet: true
-    futures: false
+    environment: demo           # demo | testnet, both simulated
+    quote_asset: USDT
   iol:
     polling_interval_seconds: 5
 

@@ -54,7 +54,7 @@ def build_connector(
     if primary == "binance":
         from connectors.binance import BinanceConnector
 
-        return BinanceConnector()
+        return BinanceConnector(settings=cfg)
     if primary == "iol":
         from connectors.iol import IOLConnector
 
