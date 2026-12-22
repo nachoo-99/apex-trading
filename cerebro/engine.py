@@ -1,0 +1,151 @@
+"""Rules of the split. No clock, network or files, so a replay runs this same code.
+
+* Monthly: each part whose price is below its 200-day average gets half its
+  weight, the rest goes to cash.
+* Daily: if the account falls 25% from its peak, everything goes to cash until
+  a person re-arms it.
+
+Every decision uses the previous day's close and trades at the current close.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from typing import Any
+
+WEIGHTS = {"SPY": 0.60, "IEF": 0.20, "GLD": 0.20}
+CASH = "BIL"  # Treasury bills of one to three months
+STOCKS = "SPY"
+AVERAGE_DAYS = 200
+DEFENSIVE_FACTOR = 0.5
+BRAKE_DRAWDOWN = 0.25
+COST = 0.0005  # of each amount bought or sold
+MAX_DAILY_MOVE = 0.25  # SPY fell 20% on its worst day: more is likely bad data
+
+Closes = dict[date, dict[str, float]]
+
+
+class PriceError(Exception):
+    """The prices can't be trusted, so nothing was changed."""
+
+
+@dataclass
+class State:
+    last_day: str
+    values: dict[str, float]
+    peak: float
+    benchmark: float  # the same money, all in stocks
+    initial: float
+    braked: bool = False
+    # Set at the start and after re-arming: buy without waiting for a new month.
+    rebalance_next: bool = True
+    days: list[dict[str, Any]] = field(default_factory=list)
+    trades: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def equity(self) -> float:
+        return sum(self.values.values())
+
+    @property
+    def drawdown(self) -> float:
+        return 1 - self.equity / self.peak
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def new_state(last_day: date, amount: float) -> State:
+    values = dict.fromkeys(WEIGHTS, 0.0) | {CASH: amount}
+    return State(last_day.isoformat(), values, peak=amount, benchmark=amount, initial=amount)
+
+
+def target_weights(closes: Closes, day: date) -> dict[str, float]:
+    """Weight of each part, looking only at closes up to ``day``."""
+    window = [d for d in sorted(closes) if d <= day][-AVERAGE_DAYS:]
+    if len(window) < AVERAGE_DAYS:
+        raise PriceError(f"hacen falta {AVERAGE_DAYS} cierres hasta {day} y hay {len(window)}")
+    targets = {}
+    for symbol, weight in WEIGHTS.items():
+        average = sum(closes[d][symbol] for d in window) / AVERAGE_DAYS
+        up = closes[day][symbol] > average
+        targets[symbol] = weight if up else weight * DEFENSIVE_FACTOR
+    return targets
+
+
+def advance(state: State, closes: Closes) -> list[str]:
+    """Process every day after ``state.last_day``. Returns what a person should know.
+
+    The state is only touched once each day's prices were checked.
+    """
+    days = sorted(closes)
+    previous = date.fromisoformat(state.last_day)
+    if previous not in closes:
+        raise PriceError(f"faltan los precios del {previous}, el último día procesado")
+    events: list[str] = []
+    for day in days[days.index(previous) + 1 :]:
+        growth = {s: closes[day][s] / closes[previous][s] for s in state.values}
+        for symbol, change in growth.items():
+            if abs(change - 1) > MAX_DAILY_MOVE:
+                raise PriceError(
+                    f"{symbol} se movió {change - 1:+.0%} el {day}: puede ser un precio mal cargado"
+                )
+        new_month = (day.year, day.month) != (previous.year, previous.month)
+        targets: dict[str, float] | None = None
+        if state.braked:
+            if any(state.values[s] for s in WEIGHTS):
+                targets = dict.fromkeys(WEIGHTS, 0.0)
+        elif new_month or state.rebalance_next:
+            targets = target_weights(closes, previous)
+
+        for symbol, change in growth.items():
+            state.values[symbol] *= change
+        state.benchmark *= growth[STOCKS]
+        state.peak = max(state.peak, state.equity)
+        if targets is not None:
+            _trade(state, targets, day)
+            state.rebalance_next = False
+            events.append(f"{day}: {describe(targets)}")
+        if not state.braked and state.drawdown >= BRAKE_DRAWDOWN:
+            state.braked = True
+            events.append(
+                f"{day}: FRENO. La cuenta cayó {state.drawdown:.1%} desde su máximo. "
+                "Al próximo cierre vende todo y no compra hasta que lo rearmes."
+            )
+        state.days.append(
+            {
+                "day": day.isoformat(),
+                "equity": round(state.equity, 2),
+                "drawdown": round(state.drawdown, 4),
+                "benchmark": round(state.benchmark, 2),
+            }
+        )
+        state.last_day = day.isoformat()
+        previous = day
+    return events
+
+
+def rearm(state: State) -> None:
+    """Invest again at the next close. The 25% counts from today's money, not the old peak."""
+    state.braked = False
+    state.peak = state.equity
+    state.rebalance_next = True
+
+
+def describe(targets: dict[str, float]) -> str:
+    names = {"SPY": "acciones", "IEF": "bonos", "GLD": "oro"}
+    parts = [f"{targets[s]:.0%} {names[s]}" for s in WEIGHTS]
+    return ", ".join(parts) + f" y {1 - sum(targets.values()):.0%} efectivo"
+
+
+def _trade(state: State, targets: dict[str, float], day: date) -> None:
+    equity = state.equity
+    changes = {s: equity * w - state.values[s] for s, w in targets.items()}
+    equity -= COST * sum(abs(c) for c in changes.values())
+    for symbol, change in changes.items():
+        if abs(change) >= 0.01:
+            state.trades.append(
+                {"day": day.isoformat(), "symbol": symbol, "amount": round(change, 2)}
+            )
+    state.values = {s: equity * w for s, w in targets.items()}
+    state.values[CASH] = equity * (1 - sum(targets.values()))
