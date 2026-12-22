@@ -16,8 +16,10 @@ Key properties:
   :meth:`ExecutionEngine._settle`, which stores the round-trip, updates the
   ledger position and feeds losses to the risk engine.
 * **Stop-loss enforcement**: at every bar close, open trades whose stop was
-  reached are sold at market. The stop lives here, not at the broker, so it
-  only protects while the bot is running and receiving prices.
+  reached are sold at market. That stop only works while the bot is running
+  and receiving prices, so where the broker supports it
+  (``connector.native_stops``) a stop order also rests there. It is an ordinary
+  order row, which the fill poller settles like any other.
 * **Failure-tolerant**: risk rejections and broker errors don't crash the
   engine — they're logged, counted, and the signal is dropped.
 """
@@ -32,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
-from connectors import BrokerConnector, ConnectorError
+from connectors import BrokerConnector, ConnectorError, OrderRejectedError
 from execution.trade_book import ENTRY_ACTIONS, TradeBook
 from models import (
     AccountSnapshot,
@@ -56,6 +58,9 @@ if TYPE_CHECKING:
     from streaming import StreamProducer
 
 logger = structlog.get_logger(__name__)
+
+# ``Signal.metadata["trigger"]`` of the exits that rest at the broker.
+NATIVE_STOP_TRIGGER = "native_stop"
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +159,9 @@ class ExecutionEngine:
         # (strategy, symbol) with an exit sent and not resolved yet. A second
         # exit would sell twice and open a position in the other direction.
         self._exits_in_flight: set[tuple[str, str]] = set()
+        # (strategy, symbol) → the stop order resting at the broker, with the
+        # signal it was stored under.
+        self._native_stops: dict[tuple[str, str], tuple[Order, Signal]] = {}
         self._cached_account: AccountSnapshot | None = None
         self._cached_account_at: float = 0.0
         # Tight default: 1s keeps equity fresh across rapid-fire bars.
@@ -173,21 +181,32 @@ class ExecutionEngine:
             return 0
         trades = await self._repo.get_open_trades(simulated=self._simulated)
         self._trades.load(trades)
-        held = {p.symbol for p in await self._connector.get_positions() if not p.is_flat}
-        orphans = {
-            t.symbol
-            for t in trades
-            if t.symbol not in held and self._trades.net_quantity(t.symbol) != 0
-        }
-        if orphans:
-            logger.warning("execution.open_trades_without_position", symbols=sorted(orphans))
-            trades = [t for t in trades if t.symbol not in orphans]
-            self._trades.load(trades)
+        # An order still open in the ledger, such as a resting stop, may be what
+        # closed the position. resync_orders_on_startup settles it.
+        unsettled = {o.symbol for o in await self._repo.get_open_orders()}
+        trades = await self._drop_orphan_trades(trades, keep=unsettled)
         for trade in trades:
             entry = await self._repo.get_signal(trade.signal_id) if trade.signal_id else None
             self._register_stop(trade, entry)
         logger.info("execution.open_trades_loaded", count=len(trades))
         return len(trades)
+
+    async def _drop_orphan_trades(
+        self, trades: list[Trade], *, keep: set[str] | None = None
+    ) -> list[Trade]:
+        """Forget the trades whose symbol the broker no longer holds."""
+        held = {p.symbol for p in await self._connector.get_positions() if not p.is_flat}
+        orphans = {
+            t.symbol
+            for t in trades
+            if t.symbol not in held | (keep or set())
+            and self._trades.net_quantity(t.symbol) != 0
+        }
+        if orphans:
+            logger.warning("execution.open_trades_without_position", symbols=sorted(orphans))
+            trades = [t for t in trades if t.symbol not in orphans]
+            self._trades.load(trades)
+        return trades
 
     # ---- startup recovery ----------------------------------------------
 
@@ -221,6 +240,10 @@ class ExecutionEngine:
 
         healed = 0
         for order in pending:
+            signal = await self._signal_for(order)
+            if signal is not None and _is_native_stop(signal):
+                # Known before the probe: if it fails, no second stop is sent.
+                self._native_stops[(signal.strategy_id, signal.symbol)] = (order, signal)
             try:
                 broker = await self._connector.get_order_by_client_id(
                     order.client_order_id
@@ -235,18 +258,8 @@ class ExecutionEngine:
 
             if broker is not None:
                 # Broker has it — trust its status, update the ledger.
-                merged = order.model_copy(
-                    update={
-                        "broker_order_id": broker.broker_order_id,
-                        "status": broker.status,
-                        "filled_quantity": broker.filled_quantity,
-                        "average_fill_price": broker.average_fill_price,
-                        "submitted_at": broker.submitted_at or order.submitted_at,
-                        "filled_at": broker.filled_at,
-                        "updated_at": datetime.now(tz=UTC),
-                    }
-                )
-                await self._settle(merged, await self._signal_for(order), context="recovery")
+                merged = _with_broker_state(order, broker)
+                await self._settle(merged, signal, context="recovery")
                 healed += 1
                 logger.info(
                     "execution.recovery.healed",
@@ -263,7 +276,7 @@ class ExecutionEngine:
                         "updated_at": datetime.now(tz=UTC),
                     }
                 )
-                await self._safe_upsert_order(rejected, context="recovery")
+                await self._settle(rejected, signal, context="recovery")
                 await self._safe_insert_risk_event(
                     kind="recovery",
                     message=(
@@ -276,6 +289,8 @@ class ExecutionEngine:
 
         if healed:
             logger.warning("execution.recovery.completed", count=healed)
+        unsettled = {o.symbol for o in await self._repo.get_open_orders()}
+        await self._drop_orphan_trades(self._trades.all_open(), keep=unsettled)
         return healed
 
     # ---- startup state seed --------------------------------------------
@@ -379,15 +394,7 @@ class ExecutionEngine:
             if broker.status == order.status:
                 continue
 
-            merged = order.model_copy(update={
-                "broker_order_id": broker.broker_order_id,
-                "status": broker.status,
-                "filled_quantity": broker.filled_quantity,
-                "average_fill_price": broker.average_fill_price,
-                "submitted_at": broker.submitted_at or order.submitted_at,
-                "filled_at": broker.filled_at,
-                "updated_at": datetime.now(tz=UTC),
-            })
+            merged = _with_broker_state(order, broker)
             if not await self._settle(
                 merged, await self._signal_for(order), context="fill_poll"
             ):
@@ -415,6 +422,7 @@ class ExecutionEngine:
             else MarketRegime.UNKNOWN
         )
         results = await self._enforce_stops(bar)
+        await self._ensure_native_stops(bar.symbol)
         for strategy in self._strategies:
             if bar.symbol not in strategy.symbols:
                 continue
@@ -452,6 +460,98 @@ class ExecutionEngine:
             results.append(await self.process_signal(signal, reference_price=bar.close))
         return results
 
+    # ---- stops resting at the broker ------------------------------------
+
+    async def _ensure_native_stops(self, symbol: str) -> None:
+        """Place the stops that are missing, e.g. after a failed attempt."""
+        if self._repo is None or not self._connector.native_stops:
+            return
+        async with self._lock:
+            for trade in self._trades.for_symbol(symbol):
+                await self._place_native_stop(trade)
+
+    async def _place_native_stop(self, trade: Trade) -> None:
+        key = (trade.strategy_id, trade.symbol)
+        stop = self._trades.stop_for(trade)
+        if (
+            not self._connector.native_stops
+            or self._repo is None  # nothing would ever settle its fill
+            or (self._dry_run and not self._simulated)
+            or stop is None
+            or key in self._native_stops
+            or key in self._exits_in_flight
+        ):
+            return
+        is_long = trade.side == Side.BUY
+        signal = Signal(
+            strategy_id=trade.strategy_id,
+            symbol=trade.symbol,
+            action=SignalAction.EXIT_LONG if is_long else SignalAction.EXIT_SHORT,
+            confidence=1.0,
+            target_price=stop,
+            metadata={"trigger": NATIVE_STOP_TRIGGER, "stop": str(stop)},
+        )
+        order = Order(
+            signal_id=signal.id,
+            symbol=trade.symbol,
+            side=_signal_side(signal.action),
+            order_type=OrderType.STOP,
+            quantity=trade.entry_quantity,
+            stop_price=stop,
+            time_in_force=TimeInForce.GTC,
+        )
+        await self._safe_insert_signal(signal)
+        if not await self._pre_write_order(order):
+            return
+        self._native_stops[key] = (order, signal)
+        try:
+            placed = await self._connector.place_order(order)
+        except OrderRejectedError as exc:
+            # Usually the price is already past the stop: the bar-close check
+            # sells in that case.
+            logger.error("execution.native_stop_rejected", symbol=trade.symbol, error=str(exc))
+            await self._safe_insert_risk_event(
+                kind="native_stop_rejected", message=str(exc), context={"symbol": trade.symbol}
+            )
+            placed = order.model_copy(
+                update={"status": OrderStatus.REJECTED, "updated_at": datetime.now(tz=UTC)}
+            )
+        except ConnectorError as exc:
+            # It may or may not have arrived. The poller finds out.
+            logger.error("execution.native_stop_failed", symbol=trade.symbol, error=str(exc))
+            return
+        await self._settle(placed, signal, context="native_stop")
+        logger.info(
+            "execution.native_stop", symbol=trade.symbol, stop=str(stop), status=placed.status.value
+        )
+
+    async def _release_native_stop(self, key: tuple[str, str]) -> bool:
+        """Cancel the resting stop so its quantity can be sold another way.
+
+        Settles whatever it had filled. False while it may still be live.
+        """
+        if key not in self._native_stops:
+            return True
+        order, signal = self._native_stops[key]
+        try:
+            if order.broker_order_id is not None:
+                await self._connector.cancel_order(order.broker_order_id)
+            found = await self._connector.get_order_by_client_id(order.client_order_id)
+            if found is not None and not found.is_terminal() and order.broker_order_id is None:
+                # Sent, but the answer was lost: only now is its id known.
+                await self._connector.cancel_order(str(found.broker_order_id))
+                found = await self._connector.get_order_by_client_id(order.client_order_id)
+        except ConnectorError as exc:
+            logger.error("execution.native_stop_release_failed", symbol=key[1], error=str(exc))
+            return False
+        if found is None:
+            latest = order.model_copy(update={"status": OrderStatus.REJECTED})
+        else:
+            latest = _with_broker_state(order, found)
+        if not latest.is_terminal():
+            return False
+        return await self._settle(latest, signal, context="native_stop_release")
+
     # ---- signal handling -----------------------------------------------
 
     async def process_signal(
@@ -470,11 +570,14 @@ class ExecutionEngine:
             # Exits close what this strategy opened, not the whole position,
             # which another strategy may share.
             candidate = signal
+            exit_key = (signal.strategy_id, signal.symbol)
             if signal.action in ENTRY_ACTIONS:
+                if signal.action == SignalAction.ENTER_SHORT and not self._connector.supports_short:
+                    return self._drop(signal, "short_not_supported")
                 if self._trades.get(signal.strategy_id, signal.symbol) is not None:
                     return self._drop(signal, "already_in_position")
             else:
-                if (signal.strategy_id, signal.symbol) in self._exits_in_flight:
+                if exit_key in self._exits_in_flight:
                     return self._drop(signal, "exit_in_flight")
                 exit_qty = self._exit_quantity(signal, positions)
                 if exit_qty <= 0:
@@ -546,6 +649,16 @@ class ExecutionEngine:
                 self._restore_exit_state(signal)
                 return ExecutionResult(signal=signal, reason="below_min_notional")
 
+            if exit_key in self._native_stops and signal.action not in ENTRY_ACTIONS:
+                if not await self._release_native_stop(exit_key):
+                    return self._drop(signal, "native_stop_not_released")
+                trade = self._trades.get(*exit_key)
+                if trade is None:
+                    return self._drop(signal, "closed_by_native_stop")
+                order = order.model_copy(
+                    update={"quantity": min(order.quantity, trade.entry_quantity)}
+                )
+
             # CRITICAL: persist with PENDING status BEFORE hitting the broker.
             # If this write fails and we have a repo, we abort — better to
             # drop a signal than to end up with a broker order the ledger
@@ -574,7 +687,6 @@ class ExecutionEngine:
                 )
                 return ExecutionResult(signal=signal, order=order)
 
-            exit_key = (signal.strategy_id, signal.symbol)
             if signal.action not in ENTRY_ACTIONS:
                 self._exits_in_flight.add(exit_key)
             try:
@@ -619,12 +731,16 @@ class ExecutionEngine:
         Returns False when a fill could not be persisted. Nothing changes in
         memory then, and the order row stays open so the poller retries it.
         """
+        native_stop = signal if signal is not None and _is_native_stop(signal) else None
         exit_key = (
             (signal.strategy_id, signal.symbol)
-            if signal is not None and signal.action not in ENTRY_ACTIONS
+            if signal is not None and signal.action not in ENTRY_ACTIONS and native_stop is None
             else None
         )
         if not order.is_terminal():
+            if native_stop is not None:
+                key = (native_stop.strategy_id, native_stop.symbol)
+                self._native_stops[key] = (order, native_stop)
             if exit_key is not None:
                 self._exits_in_flight.add(exit_key)  # also covers a restart
             await self._safe_upsert_order(order, context=context)
@@ -633,6 +749,8 @@ class ExecutionEngine:
         if order.filled_quantity <= 0:
             # Rejected, cancelled or expired without a fill.
             await self._safe_upsert_order(order, context=context)
+            if native_stop is not None:
+                self._native_stops.pop((native_stop.strategy_id, native_stop.symbol), None)
             if signal is not None:
                 self._sync_strategy_state(signal)
             if exit_key is not None:
@@ -662,6 +780,8 @@ class ExecutionEngine:
             self._trades.commit(outcome)
             if exit_key is not None:
                 self._exits_in_flight.discard(exit_key)
+            elif native_stop is not None:
+                self._native_stops.pop((native_stop.strategy_id, native_stop.symbol), None)
             elif outcome.open_trade is not None:
                 self._register_stop(outcome.open_trade, signal)
             self._sync_strategy_state(signal)
@@ -676,6 +796,10 @@ class ExecutionEngine:
 
         self._cached_account_at = 0.0  # force refresh on next _get_account
         await self._sync_ledger_position(order.symbol)
+        if signal is not None and signal.action in ENTRY_ACTIONS:
+            trade = self._trades.get(signal.strategy_id, signal.symbol)
+            if trade is not None:
+                await self._place_native_stop(trade)
         return True
 
     async def _signal_for(self, order: Order) -> Signal | None:
@@ -908,6 +1032,25 @@ def _signal_side(action: SignalAction) -> Side:
             return Side.BUY
     # pragma: no cover — exhaustive
     raise ValueError(f"unhandled signal action: {action}")
+
+
+def _is_native_stop(signal: Signal) -> bool:
+    return signal.metadata.get("trigger") == NATIVE_STOP_TRIGGER
+
+
+def _with_broker_state(order: Order, broker: Order) -> Order:
+    """The ledger's order, updated with the broker's view of it."""
+    return order.model_copy(
+        update={
+            "broker_order_id": broker.broker_order_id,
+            "status": broker.status,
+            "filled_quantity": broker.filled_quantity,
+            "average_fill_price": broker.average_fill_price,
+            "submitted_at": broker.submitted_at or order.submitted_at,
+            "filled_at": broker.filled_at,
+            "updated_at": datetime.now(tz=UTC),
+        }
+    )
 
 
 # Touch reference types to keep linters quiet in this file.

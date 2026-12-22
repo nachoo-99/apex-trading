@@ -15,7 +15,7 @@ import re
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -63,8 +63,9 @@ class AlpacaConfig(_Frozen):
 
 
 class BinanceConfig(_Frozen):
-    testnet: bool = True
-    futures: bool = False
+    # Both are simulated. Real money is not an option on purpose.
+    environment: Literal["demo", "testnet"] = "demo"
+    quote_asset: str = "USDT"
 
 
 class IOLConfig(_Frozen):
@@ -366,8 +367,33 @@ def get_settings(yaml_path: str | None = None) -> Settings:
     """Return the cached :class:`Settings` singleton.
 
     The YAML path defaults to ``config/settings.yaml`` next to this module.
-    Pass an explicit path in tests if needed.
+    Pass an explicit path in tests if needed. ``APEX_PROFILE`` names a file in
+    ``config/profiles`` whose values go on top.
     """
     default_path = Path(__file__).with_name("settings.yaml")
     yaml_data = _load_yaml(Path(yaml_path) if yaml_path else default_path)
+    profile = os.environ.get("APEX_PROFILE", "").strip()
+    if profile:
+        yaml_data = _deep_merge(yaml_data, _load_yaml(_profile_path(profile)))
     return Settings(**yaml_data)
+
+
+def _profile_path(profile: str) -> Path:
+    folder = Path(__file__).with_name("profiles")
+    available = {p.stem: p for p in folder.glob("*.yaml")}
+    if profile not in available:
+        raise ValueError(f"unknown APEX_PROFILE {profile!r}, available: {sorted(available)}")
+    return available[profile]
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """``override`` on top of ``base``. Lists are replaced, not joined."""
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        merged[key] = (
+            _deep_merge(current, value)
+            if isinstance(current, dict) and isinstance(value, dict)
+            else value
+        )
+    return merged
