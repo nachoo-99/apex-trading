@@ -1,18 +1,21 @@
 """Strategy registry + factory.
 
 Strategies are named in ``config.strategies`` (the ``dict[str, StrategyConfig]``
-block). Only strategies with ``enabled: true`` are built. Params are
-passed through via ``StrategyContext.params``.
+block). Only strategies with ``enabled: true`` are built. The remaining keys of
+the block travel in ``StrategyContext.params`` and are applied here; a key that
+no strategy reads is logged, so a setting can't be ignored in silence.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from strategies.base import BaseStrategy, StrategyContext
+from strategies.features import FeatureWindow
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
 
@@ -42,10 +45,64 @@ class StrategyRegistry:
         return sorted(self._factories.keys())
 
 
+def _decimal(value: Any) -> Decimal:
+    return Decimal(str(value))  # via str: Decimal(2.1) would keep float noise
+
+
+# YAML key → (constructor argument, converter)
+_ParamMap = dict[str, tuple[str, Callable[[Any], Any]]]
+
+_MOMENTUM_WINDOW: _ParamMap = {
+    "ema_fast": ("ema_fast_period", int),
+    "ema_slow": ("ema_slow_period", int),
+}
+_MOMENTUM_RULES: _ParamMap = {
+    "min_adx": ("min_adx", _decimal),
+    "atr_stop_mult": ("atr_stop_mult", _decimal),
+    "atr_tp_mult": ("atr_tp_mult", _decimal),
+}
+_MEAN_REVERSION_WINDOW: _ParamMap = {
+    "rsi_period": ("rsi_period", int),
+    "bb_period": ("bollinger_period", int),
+    "bb_std": ("bollinger_k", _decimal),
+}
+_MEAN_REVERSION_RULES: _ParamMap = {
+    "rsi_oversold": ("rsi_oversold", _decimal),
+    "rsi_overbought": ("rsi_overbought", _decimal),
+    "atr_stop_mult": ("atr_stop_mult", _decimal),
+    "atr_tp_mult": ("atr_tp_mult", _decimal),
+}
+
+
+def _from_params(
+    cls: Callable[..., BaseStrategy], window: _ParamMap, rules: _ParamMap
+) -> Factory:
+    def pick(params: dict[str, Any], names: _ParamMap) -> dict[str, Any]:
+        return {arg: conv(params[key]) for key, (arg, conv) in names.items() if key in params}
+
+    def build(context: StrategyContext) -> BaseStrategy:
+        params = context.params
+        ignored = sorted(params.keys() - window.keys() - rules.keys())
+        if ignored:
+            logger.warning(
+                "strategy.unknown_params", strategy=context.strategy_id, params=ignored
+            )
+        return cls(
+            context, features=FeatureWindow(**pick(params, window)), **pick(params, rules)
+        )
+
+    return build
+
+
 def _default_registry() -> StrategyRegistry:
     reg = StrategyRegistry()
-    reg.register("momentum", MomentumStrategy)
-    reg.register("mean_reversion", MeanReversionStrategy)
+    reg.register(
+        "momentum", _from_params(MomentumStrategy, _MOMENTUM_WINDOW, _MOMENTUM_RULES)
+    )
+    reg.register(
+        "mean_reversion",
+        _from_params(MeanReversionStrategy, _MEAN_REVERSION_WINDOW, _MEAN_REVERSION_RULES),
+    )
     return reg
 
 

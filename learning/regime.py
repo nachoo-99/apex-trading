@@ -1,24 +1,20 @@
-"""Market-regime detection — HMM with heuristic fallback.
+"""Market-regime detection — configured thresholds, or an optional HMM.
 
-The detector is fed the latest :class:`FeatureValues` per symbol via
-:meth:`observe`. Internally it keeps a short rolling window of ADX and
-ATR values per symbol. Regime classification is done two ways:
+The execution engine feeds every closed bar to :meth:`RegimeDetector.observe_bar`,
+which keeps a short rolling window of ADX and ATR values per symbol.
+Classification is done one of two ways:
 
-* **HMM path** — if ``hmmlearn.hmm.GaussianHMM`` is importable, a 3-state
-  HMM is fit on the rolling window of ``[adx, atr_zscore]`` observations
-  and each state is mapped to a :class:`MarketRegime`.
-* **Heuristic path** — otherwise a simple rule:
+* **Threshold path** (default) — applies ``learning.regime`` from the settings:
 
+    * ``|atr_zscore| >= atr_volatile_z_threshold`` → ``VOLATILE``
     * ``ADX >= adx_trending_threshold`` → ``TRENDING``
     * ``ADX <= adx_ranging_threshold`` → ``RANGING``
-    * ``|atr_zscore| >= atr_volatile_z_threshold`` → ``VOLATILE``
     * otherwise → ``UNKNOWN``
 
-The heuristic matches the HMM's stationary-state labels closely enough
-that the rest of the system (strategies, execution engine) behaves
-identically whether or not scikit-learn/hmmlearn are installed.  This is
-important for Phase 2 bootstrap — we guarantee the code runs in clean
-environments without ML libs.
+* **HMM path** — only with ``use_hmm: true`` and ``hmmlearn`` installed. A
+  3-state HMM is refit on the window at every bar. Its labels are relative to
+  that window (the lowest-ADX state is always "ranging", even in a strong
+  trend) and ignore the thresholds, so the two paths do not agree.
 """
 
 from __future__ import annotations
@@ -32,9 +28,11 @@ from typing import TYPE_CHECKING
 import structlog
 
 from models import MarketRegime
+from strategies.features import FeatureWindow
 
 if TYPE_CHECKING:
     from config.settings import LearningConfig
+    from feeds.aggregator import Bar
     from strategies.features import FeatureValues
 
 logger = structlog.get_logger(__name__)
@@ -68,13 +66,18 @@ class RegimeDetector:
     def __init__(self, cfg: LearningConfig) -> None:
         self._cfg = cfg
         self._state: dict[str, _SymbolWindow] = {}
-        self._hmm_available = _hmm_importable()
+        self._features = FeatureWindow()
+        self._hmm_available = cfg.regime.use_hmm and _hmm_importable()
         if self._hmm_available:
             logger.info("learning.regime.hmm_enabled")
         else:
-            logger.info("learning.regime.heuristic_mode")
+            logger.info("learning.regime.threshold_mode")
 
     # ---- observation ----------------------------------------------------
+
+    def observe_bar(self, bar: Bar) -> MarketRegime:
+        """Update the symbol's indicators with a closed bar and classify it."""
+        return self.observe(bar.symbol, self._features.update(bar))
 
     def observe(self, symbol: str, values: FeatureValues) -> MarketRegime:
         if values.adx is None or values.atr is None:

@@ -100,6 +100,7 @@ learning:
     adx_trending_threshold: 25
     adx_ranging_threshold: 20
     atr_volatile_z_threshold: 2.0
+    use_hmm: false       # true: modelo estadístico que ignora los umbrales de arriba
 
 ai_research:
   enabled: ${AI_RESEARCH_ENABLED:-false}

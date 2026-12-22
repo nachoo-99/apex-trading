@@ -330,6 +330,7 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
     # Without this, Bollinger/RSI need 20+ live bars before any signal fires
     # (≈20 min after open). Seeding from the last trading day lets the strategy
     # start evaluating signals on the very first bar Monday morning.
+    # The regime detector gets the same bars, so it doesn't open as "unknown".
     warmup_symbols = list({s for strat in strategies for s in strat.symbols})
     for sym in warmup_symbols:
         try:
@@ -338,7 +339,12 @@ async def run(settings: Settings, args: argparse.Namespace) -> int:
                 for strat in strategies:
                     if sym in strat.symbols:
                         strat.features.seed(sym, hist_bars)
-                logger.info("apex.warmup_seeded", symbol=sym, bars=len(hist_bars))
+                for hist_bar in hist_bars:
+                    regime_detector.observe_bar(hist_bar)
+                logger.info(
+                    "apex.warmup_seeded", symbol=sym, bars=len(hist_bars),
+                    regime=regime_detector.regime_for(sym).value,
+                )
         except Exception as exc:
             logger.warning("apex.warmup_failed", symbol=sym, error=str(exc))
 
