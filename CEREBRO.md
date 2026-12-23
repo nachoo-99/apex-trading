@@ -18,6 +18,7 @@ Por qué este reparto, qué ganó y cuánto cayó en el pasado: [recomendación 
 - **Todos los días** mira el freno. Si la cuenta cae 25% desde su máximo, al próximo cierre vende todo y no compra hasta que una persona lo rearme.
 - Cada compra o venta paga 0,05%, y 0,25% en Bitcoin.
 - El precio de Bitcoin es el de las 16:00 de Nueva York, cuando cierra la bolsa.
+- La estrategia de tendencia corre aparte, con su propia plata simulada: [TENDENCIA.md](TENDENCIA.md).
 - La parte activa está en 0% hasta que una estrategia pase el backtesting ([BACKTEST.md](BACKTEST.md)).
 
 ## Por qué 10% en Bitcoin
