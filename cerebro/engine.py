@@ -1,11 +1,18 @@
-"""Rules of the split. No clock, network or files, so a replay runs this same code.
+"""Rules of the account. No clock, network or files, so a replay runs this same code.
 
-* Monthly: each part whose price is below its 200-day average gets half its
-  weight, the rest goes to cash.
-* Daily: if the account falls 25% from its peak, everything goes to cash until
-  a person re-arms it.
+One account follows several rules at once. Each has a fixed share of the money
+(``SHARES``) and says how much of each part it wants; what is bought is the sum.
 
-Every decision uses the previous day's close and trades at the current close.
+* ``reparto``, monthly: a part below its 200-day average gets half its weight.
+* ``tendencia``, daily (Chan, Example 6.1): a part is wanted while it is above its
+  price of 250 sessions ago, entering and leaving in 25 steps.
+
+The insurance (Chan, chapter 8) looks at the whole account: everything shrinks as
+it nears a 30% fall from its peak, and at 30% it stays in cash until a person
+re-arms it.
+
+Every decision uses the previous day's close and trades at the current close. It
+never borrows or sells short.
 """
 
 from __future__ import annotations
@@ -17,16 +24,25 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-NAME = "Cerebro"
 WEIGHTS = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.18, "BTC/USD": 0.10}
 CRYPTO = "BTC/USD"
 CASH = "BIL"  # Treasury bills of one to three months
 STOCKS = "SPY"
+# Of the money, for each rule. Equal and fixed, not chosen by which did better. An
+# active strategy joins here, and in RULES, once it passes the backtest.
+SHARES = {"reparto": 0.5, "tendencia": 0.5}
 AVERAGE_DAYS = 200
 DEFENSIVE_FACTOR = 0.5
+LOOKBACK = 250
+STEPS = 25
+HISTORY_DAYS = LOOKBACK + STEPS
 # What a plan based on the news may do to each part (see cerebro/noticias.py).
 STANCES = {"menos": 0.5, "normal": 1.0, "mas": 1.25}
-BRAKE_DRAWDOWN = 0.25
+BRAKE_DRAWDOWN = 0.30
+# Half of the Kelly leverage of these rules together, measured only with 2002-2012.
+HALF_KELLY = 4.83
+# Smaller differences, as a share of the account, aren't worth a trade.
+MIN_CHANGE = 0.02
 # Of each amount bought or sold. Crypto brokers charge more than stock ones.
 COST = {"SPY": 0.0005, "IEF": 0.0005, "GLD": 0.0005, CRYPTO: 0.0025}
 # More than this in a day is likely bad data. SPY fell 20% on its worst day and
@@ -53,8 +69,8 @@ class State:
     rebalance_next: bool = True
     days: list[dict[str, Any]] = field(default_factory=list)
     trades: list[dict[str, Any]] = field(default_factory=list)
-    # What the monthly rule last asked for, and the stances applied on top of it.
-    rule: dict[str, float] = field(default_factory=dict)
+    # What each rule last asked for with all the money, and the stances applied on top.
+    asked: dict[str, dict[str, float]] = field(default_factory=dict)
     stances: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -84,21 +100,54 @@ def new_state(last_day: date, amount: float) -> State:
     return State(last_day.isoformat(), values, peak=amount, benchmark=amount, initial=amount)
 
 
-def target_weights(closes: Closes, day: date) -> dict[str, float]:
-    """Weight of each part, looking only at closes up to ``day``."""
-    window = [d for d in sorted(closes) if d <= day][-AVERAGE_DAYS:]
-    if len(window) < AVERAGE_DAYS:
-        raise PriceError(f"hacen falta {AVERAGE_DAYS} cierres hasta {day} y hay {len(window)}")
+def split_weights(closes: Closes, days: list[date]) -> dict[str, float]:
+    window = days[-AVERAGE_DAYS:]
     targets = {}
     for symbol, weight in WEIGHTS.items():
         average = sum(closes[d][symbol] for d in window) / AVERAGE_DAYS
-        up = closes[day][symbol] > average
+        up = closes[days[-1]][symbol] > average
         targets[symbol] = weight if up else weight * DEFENSIVE_FACTOR
     return targets
 
 
+def trend_weights(closes: Closes, days: list[date]) -> dict[str, float]:
+    pairs = list(zip(days[-HISTORY_DAYS:], days[-STEPS:], strict=False))
+    targets = {}
+    for symbol, weight in WEIGHTS.items():
+        signals = sum(closes[now][symbol] > closes[then][symbol] for then, now in pairs)
+        targets[symbol] = weight * signals / STEPS
+    return targets
+
+
+RULES = {"reparto": split_weights, "tendencia": trend_weights}
+MONTHLY = {"reparto"}
+
+
+def ask_rules(closes: Closes, day: date) -> dict[str, dict[str, float]]:
+    """What each rule wants, looking only at closes up to ``day``."""
+    days = [d for d in sorted(closes) if d <= day]
+    if len(days) < HISTORY_DAYS:
+        raise PriceError(f"hacen falta {HISTORY_DAYS} cierres hasta {day} y hay {len(days)}")
+    return {name: rule(closes, days) for name, rule in RULES.items()}
+
+
+def combine(asked: dict[str, dict[str, float]]) -> dict[str, float]:
+    return {s: sum(SHARES[name] * asked[name][s] for name in SHARES) for s in WEIGHTS}
+
+
+def target_weights(closes: Closes, day: date) -> dict[str, float]:
+    """Weight of each part in the whole account, before the insurance."""
+    return combine(ask_rules(closes, day))
+
+
+def insurance(drawdown: float) -> float:
+    """Share of the targets to hold: 1 until a fall of about 12%, 0 at the limit."""
+    cushion = max(0.0, BRAKE_DRAWDOWN - drawdown) / (1 - drawdown)
+    return min(1.0, HALF_KELLY * cushion)
+
+
 def tilt(rule: dict[str, float], stances: dict[str, str]) -> dict[str, float]:
-    """Apply a plan to the rule's weights. It never adds up to more than the account."""
+    """Apply a plan to the weights the rules ask for. It never adds up to more than the account."""
     tilted = {s: w * STANCES[stances.get(s, "normal")] for s, w in rule.items()}
     return {s: w / max(1.0, sum(tilted.values())) for s, w in tilted.items()}
 
@@ -120,31 +169,26 @@ def advance(
     for day in days[days.index(previous) + 1 :]:
         growth = daily_growth(closes, previous, day, state)
         new_month = (day.year, day.month) != (previous.year, previous.month)
-        targets: dict[str, float] | None = None
         stances = stances_on(day) if stances_on else {}
-        if state.braked:
-            if any(state.values[s] for s in WEIGHTS):
-                targets = dict.fromkeys(WEIGHTS, 0.0)
-        elif new_month or state.rebalance_next:
-            state.rule = target_weights(closes, previous)
-            targets = tilt(state.rule, stances)
-        elif stances != state.stances:
-            targets = tilt(state.rule, stances)
+        asked = ask_rules(closes, previous)
+        if not (new_month or state.rebalance_next):
+            asked |= {name: state.asked[name] for name in MONTHLY if name in state.asked}
+        share = 0.0 if state.braked else insurance(state.drawdown)
+        targets = {s: w * share for s, w in tilt(combine(asked), stances).items()}
 
         for symbol, change in growth.items():
             state.values[symbol] *= change
         state.benchmark *= growth[STOCKS]
         state.peak = max(state.peak, state.equity)
-        if targets is not None:
-            _trade(state, targets, day)
-            state.stances = stances
-            state.rebalance_next = False
-            events.append(f"{day}: {describe(targets)}")
+        state.asked, state.stances = asked, stances
+        if _trade(state, targets, day):
+            events.append(f"{day}: {describe(holdings(state))}")
+        state.rebalance_next = False
         if not state.braked and state.drawdown >= BRAKE_DRAWDOWN:
             state.braked = True
             events.append(
                 f"{day}: FRENO. La cuenta cayó {state.drawdown:.1%} desde su máximo. "
-                "Al próximo cierre vende todo y no compra hasta que lo rearmes."
+                "Al próximo cierre vende lo que quede y no compra hasta que lo rearmes."
             )
         close_day(state, day)
         previous = day
@@ -175,10 +219,14 @@ def close_day(state: State, day: date) -> None:
 
 
 def rearm(state: State) -> None:
-    """Invest again at the next close. The 25% counts from today's money, not the old peak."""
+    """Invest again at the next close. The limit counts from today's money, not the old peak."""
     state.braked = False
     state.peak = state.equity
     state.rebalance_next = True
+
+
+def holdings(state: State) -> dict[str, float]:
+    return {s: state.values[s] / state.equity for s in WEIGHTS}
 
 
 def describe(targets: dict[str, float]) -> str:
@@ -192,14 +240,27 @@ def percent(share: float) -> str:
     return f"{share * 100:.1f}".removesuffix(".0").replace(".", ",") + "%"
 
 
-def _trade(state: State, targets: dict[str, float], day: date) -> None:
+def _trade(state: State, targets: dict[str, float], day: date) -> bool:
     equity = state.equity
-    changes = {s: equity * w - state.values[s] for s, w in targets.items()}
-    equity -= sum(COST[s] * abs(c) for s, c in changes.items())
+    changes = {}
+    for symbol, weight in targets.items():
+        change = equity * weight - state.values[symbol]
+        closing = weight == 0 and state.values[symbol] > 0
+        if closing or abs(change) > MIN_CHANGE * equity or (state.rebalance_next and change):
+            changes[symbol] = change
+    # Sell first. Parts left alone can have grown past their weight, so what is
+    # wanted may cost more than the cash there is: then buy less of everything.
     for symbol, change in changes.items():
-        if abs(change) >= 0.01:
-            state.trades.append(
-                {"day": day.isoformat(), "symbol": symbol, "amount": round(change, 2)}
-            )
-    state.values = {s: equity * w for s, w in targets.items()}
-    state.values[CASH] = equity * (1 - sum(targets.values()))
+        if change < 0:
+            state.values[symbol] += change
+            state.values[CASH] -= change * (1 - COST[symbol])
+    bill = sum(c * (1 + COST[s]) for s, c in changes.items() if c > 0)
+    fits = min(1.0, state.values[CASH] / bill) if bill else 1.0
+    for symbol in [s for s, c in changes.items() if c > 0]:
+        changes[symbol] *= fits
+        state.values[symbol] += changes[symbol]
+        state.values[CASH] -= changes[symbol] * (1 + COST[symbol])
+    state.values[CASH] = max(0.0, state.values[CASH])  # rounding
+    done = [(s, round(c, 2)) for s, c in changes.items() if abs(c) >= 0.01]
+    state.trades += [{"day": day.isoformat(), "symbol": s, "amount": c} for s, c in done]
+    return bool(done)

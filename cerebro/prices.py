@@ -21,7 +21,7 @@ CRYPTO_URL = "https://data.alpaca.markets/v1beta3/crypto/us/bars"
 NEW_YORK = ZoneInfo("America/New_York")
 STOCK_CLOSE_HOUR = 16
 CLOSED_BY = (16, 30)  # a day's bar is still changing before this
-HISTORY = timedelta(days=450)  # enough for the 275 closes of trend.py
+HISTORY = timedelta(days=450)  # enough for the 275 closes the rules need
 MAX_AGE = timedelta(days=5)  # longer than any holiday weekend
 PAUSE_SECONDS = 0.2  # the running bot uses the same keys and the same quota
 ATTEMPTS = 5

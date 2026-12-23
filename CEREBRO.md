@@ -1,40 +1,57 @@
-# Cerebro: el reparto entre agresivo y pasivo
+# Cerebro: un solo inversor
 
-Reparte la cuenta entre acciones, bonos, oro, Bitcoin y efectivo, y baja el riesgo cuando el mercado viene cayendo. El objetivo es crecer a largo plazo sin caer más de 30%. **Corre en simulación, con USD 10.000 inventados.** No tiene código para mandar órdenes a un broker.
-
-Por qué este reparto, qué ganó y cuánto cayó en el pasado: [recomendación completa](https://claude.ai/artifact/M2mKQtwYcGtiUoaHVvnPzi). Una caída pasada no limita la futura.
+Le das un capital y decide solo cuánto tener en acciones, bonos, oro, Bitcoin y efectivo. Es **una sola cuenta**: adentro usa varias reglas a la vez, suma lo que pide cada una y hace una sola compra. El objetivo es crecer a largo plazo sin caer más de 30%. **Corre en simulación, con USD 10.000 inventados.** No tiene código para mandar órdenes a un broker.
 
 ## Reglas
 
-| Parte | Fondo | Arriba de su promedio de 200 días | Abajo |
-| --- | --- | --- | --- |
-| Acciones | SPY | 54% | 27% |
-| Bonos del Tesoro | IEF | 18% | 9% |
-| Oro | GLD | 18% | 9% |
-| Bitcoin | BTC/USD | 10% | 5% |
-| Efectivo con interés | BIL | lo que queda | lo que queda |
-
-- **Una vez por mes** decide cada parte por separado con el último cierre del mes, y opera al cierre siguiente.
-- **Todos los días** mira el freno. Si la cuenta cae 25% desde su máximo, al próximo cierre vende todo y no compra hasta que una persona lo rearme.
-- Cada compra o venta paga 0,05%, y 0,25% en Bitcoin.
-- El precio de Bitcoin es el de las 16:00 de Nueva York, cuando cierra la bolsa.
-- La estrategia de tendencia corre aparte, con su propia plata simulada: [TENDENCIA.md](TENDENCIA.md).
-- La parte activa está en 0% hasta que una estrategia pase el backtesting ([BACKTEST.md](BACKTEST.md)).
-
-## Por qué 10% en Bitcoin
-
-Es la forma de sumar riesgo que mejor salió, sin pedir plata prestada. Con precios desde septiembre de 2015:
-
-| | Ganancia por año | Caída máxima |
+| Parte | Fondo | Tope |
 | --- | --- | --- |
-| Sin Bitcoin | 9,1% | 16% |
-| **Con 10%** | **15,9%** | **19%** |
-| Con 20% | 22,7% | 25% |
-| Todo en la bolsa (SPY) | 14,1% | 34% |
+| Acciones | SPY | 54% |
+| Bonos del Tesoro | IEF | 18% |
+| Oro | GLD | 18% |
+| Bitcoin | BTC/USD | 10% |
+| Efectivo con interés | BIL | lo que queda |
 
-**No hay que esperar que se repita.** Son once años de una moneda que subió muchísimo, y sola llegó a caer 83%. En 1.000 décadas simuladas sin ese crecimiento, la ganancia típica es de 8% a 10% por año y el freno salta en 15% a 20% de ellas. Con 20% en Bitcoin salta en más del 70%. Un Bitcoin que se hundiera junto con la bolsa en una crisis como la de 2008 llevaría la caída cerca del 30%.
+| Regla | Peso | Qué pide |
+| --- | --- | --- |
+| Reparto | 50% | Una vez por mes: el tope de cada parte, o la mitad si está abajo de su promedio de 200 días |
+| Tendencia | 50% | Todos los días: el tope si vale más que hace 250 ruedas y nada si vale menos, entrando y saliendo en 25 pasos (Chan, *Algorithmic Trading*, Ejemplo 6.1) |
+| Activas | 0% | Se suman acá cuando una pase el backtesting ([BACKTEST.md](BACKTEST.md)) |
+
+- **Mitad y mitad, fijo.** No se eligió por cuál ganó más: eso sería acomodar el pasado.
+- **Seguro sobre toda la cuenta** (Chan, capítulo 8): lo que piden las reglas se multiplica por `min(1; 4,83 × (30% − caída) / (1 − caída))`. Empieza a achicar cerca de 12% de caída desde el máximo. Al 30% vende lo que quede y no compra hasta que una persona lo rearme. El 4,83 es medio Kelly, medido solo con 2002 a 2012.
+- Decide con el cierre de un día y opera al siguiente. No mueve diferencias menores a 2% de la cuenta, salvo para cerrar una posición.
+- Sin plata prestada ni ventas en corto. Cada operación paga 0,05%, y 0,25% en Bitcoin.
+- El precio de Bitcoin es el de las 16:00 de Nueva York, cuando cierra la bolsa.
 
 Las reglas están en `cerebro/engine.py`. Cambiarlas para que el pasado dé mejor invalida la medición.
+
+## Qué dio en el pasado
+
+Medido con el mismo código que corre todos los días:
+
+| | Por año | Caída máxima | Sharpe |
+| --- | --- | --- | --- |
+| **La cuenta, noviembre de 2015 a 2026** | 14,8% | 16,8% | 1,11 |
+| Solo con reparto | 15,2% | 18,4% | 1,15 |
+| Solo con tendencia | 14,2% | 19,2% | 1,04 |
+| Bolsa (SPY) | 13,7% | 33,7% | 0,68 |
+| **La cuenta, 2022 a 2026** | 9,3% | 13,9% | 0,52 |
+| Bolsa (SPY) | 10,4% | 24,5% | 0,43 |
+
+Con costos tres veces mayores, el primer tramo da 14,7%.
+
+- **Lo que suma juntar las reglas es una caída algo menor, no más ganancia.**
+- **No hay que esperar que se repita el 14,8%.** Son once años de Bitcoin subiendo muchísimo. Sin Bitcoin, estas reglas dieron cerca de 8,4% por año entre 2002 y 2026.
+- La tendencia no pasa la prueba de azar que exige Chan, y del reparto no está demostrado que agregue ganancia. La tendencia tampoco protege en caídas rápidas, como las de 1987 y 2020.
+- Una caída pasada no limita la futura: un salto de un día para el otro puede pasar el 30%.
+
+```bash
+python3 scripts/download_daily_bars.py --out daily SPY IEF GLD BTC-USD ^IRX
+python -m scripts.backtest_cerebro --data daily   # --years, --start 2022-01-03, --cost 3
+```
+
+De dónde salió el reparto: [recomendación original](https://claude.ai/artifact/M2mKQtwYcGtiUoaHVvnPzi).
 
 ## Uso, dentro de la VM
 
@@ -43,18 +60,19 @@ cd /opt/apex-trading && sudo git pull
 sudo bash scripts/cerebro.sh instalar
 ```
 
-Si ya corría sin Bitcoin, no hay que reinstalar: con el `git pull` lo suma en el próximo cierre.
+Si ya estaba corriendo, no hay que reinstalar: con el `git pull` sigue la misma cuenta con las reglas nuevas.
 
 El primer día solo anota el punto de partida y compra al cierre siguiente. Después corre solo dos veces por día; la segunda cubre a la primera si falló. No toca el bot: comparte las claves de Alpaca y de Telegram del `.env`, y nada más.
 
 | Para | Comando |
 | --- | --- |
 | Ver cómo va | `sudo bash scripts/cerebro.sh estado` |
+| Ver además qué pide cada regla | `sudo bash scripts/cerebro.sh detalle` |
 | Volver a invertir después del freno | `sudo bash scripts/cerebro.sh rearmar` |
 | Apagarlo sin borrar la historia | `sudo bash scripts/cerebro.sh quitar` |
 | Ver si falló alguna vez | `journalctl -t apex-cerebro --since yesterday` |
 
-Al rearmar, el 25% se cuenta de nuevo desde la plata de ese día. Si antes cayó 25%, otro 25% deja la cuenta 44% abajo del máximo original.
+Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó 30%, otro 30% deja la cuenta 51% abajo del máximo original.
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
 
@@ -62,4 +80,4 @@ Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no p
 
 - Opera siempre al precio de cierre exacto y con fracciones. Un broker puede dar otro precio.
 - No descuenta impuestos ni comisiones propias del broker.
-- El freno actúa al cierre siguiente: en un derrumbe de un día no evita esa caída.
+- El seguro actúa al cierre siguiente: en un derrumbe de un día no evita esa caída.

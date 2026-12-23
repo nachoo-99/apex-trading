@@ -40,8 +40,8 @@ def test_no_plan_goes_over_the_account(stance):
 
 
 def test_a_change_of_plan_trades_the_same_day_and_only_then():
-    state, closes = invested(210, [121 + i * 0.1 for i in range(8)])
-    change = START + timedelta(days=214)
+    state, closes = invested(275, [127.5 + i * 0.1 for i in range(8)])
+    change = START + timedelta(days=279)
     engine.advance(state, closes, lambda day: {"SPY": "menos"} if day >= change else {})
     assert sorted({t["day"] for t in state.trades if t["day"] < "2025-08-01"}) == [
         "2025-07-30",
@@ -52,15 +52,15 @@ def test_a_change_of_plan_trades_the_same_day_and_only_then():
 
 
 def test_the_brake_wins_over_an_aggressive_plan():
-    state, closes = invested(212, [120.0, 98.0, 80.0, 66.0, 56.0, 56.0, 56.0])
+    state, closes = invested(277, [128.0, 98.0, 74.0, 56.0, 43.0, 33.0, 26.0, 26.0])
     engine.advance(state, closes, lambda _: {"SPY": "mas"})
     assert state.braked
     assert state.values["SPY"] == 0
 
 
 def test_without_plans_both_accounts_are_equal():
-    closes = closes_from(SPY=rising(260))
-    one, two = (engine.new_state(START + timedelta(days=209), 10_000) for _ in range(2))
+    closes = closes_from(SPY=rising(325))
+    one, two = (engine.new_state(START + timedelta(days=274), 10_000) for _ in range(2))
     engine.advance(one, closes)
     engine.advance(two, closes, noticias.stances_on([]))
     assert one == two
@@ -155,7 +155,7 @@ def test_goes_on_without_the_federal_reserve():
 @pytest.fixture
 def daily(tmp_path, monkeypatch):
     box = SimpleNamespace(
-        closes=closes_from(SPY=rising(210)), sent=[], calls=[], reason="end_turn",
+        closes=closes_from(SPY=rising(275)), sent=[], calls=[], reason="end_turn",
         reply=answer(acciones={"postura": "menos", "noticias": [1]}), path=tmp_path / "n.json",
     )
     monkeypatch.setattr(noticias, "daily_closes", lambda *_: box.closes)
@@ -185,11 +185,11 @@ def daily(tmp_path, monkeypatch):
 
 
 def test_plans_once_a_day_and_trades_at_the_next_close(daily, capsys):
-    assert daily.run(210) == 0
-    assert daily.run(210) == 0
+    assert daily.run(275) == 0
+    assert daily.run(275) == 0
     assert len(daily.calls) == 1
     assert daily.saved()["con"]["trades"] == []
-    assert daily.run(211) == 0
+    assert daily.run(276) == 0
     saved = daily.saved()
     assert saved["con"]["stances"] == {"SPY": "menos"}
     assert saved["con"]["values"]["SPY"] < saved["sin"]["values"]["SPY"]
@@ -202,25 +202,25 @@ def test_plans_once_a_day_and_trades_at_the_next_close(daily, capsys):
 
 def test_a_refused_answer_warns_counts_the_cost_and_keeps_the_accounts(daily):
     daily.reason = "refusal"
-    assert daily.run(210) == 1
+    assert daily.run(275) == 1
     assert daily.saved()["planes"] == []
     assert daily.saved()["gasto"]
     assert "refusal" in daily.sent[-1]
     daily.reason = "end_turn"
-    assert daily.run(210) == 0
+    assert daily.run(275) == 0
     assert len(daily.saved()["planes"]) == 1
 
 
 def test_stops_asking_at_the_monthly_limit(daily, monkeypatch):
     monkeypatch.setattr(noticias, "MONTHLY_LIMIT", 0.10)
-    assert daily.run(210) == 0
-    assert daily.run(211) == 1
+    assert daily.run(275) == 0
+    assert daily.run(276) == 1
     assert len(daily.calls) == 1
     assert daily.saved()["con"]["last_day"] == max(daily.closes).isoformat()
 
 
 def test_the_prompt_carries_the_headlines_as_data(daily):
-    daily.run(210)
+    daily.run(275)
     request = daily.calls[0]
     data = json.loads(request["messages"][0]["content"].split("\n\n", 1)[1])
     assert data["noticias"][0]["titulo"] in ("Uno", "FOMC statement")
