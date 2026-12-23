@@ -1,6 +1,6 @@
 # Cerebro: un solo inversor
 
-Le das un capital y decide solo cuánto tener en acciones, bonos, oro, Bitcoin y efectivo. Es **una sola cuenta**: adentro usa varias reglas a la vez, suma lo que pide cada una y hace una sola compra. El objetivo es crecer a largo plazo sin caer más de 30%. **Corre en simulación, con USD 10.000 inventados.** No tiene código para mandar órdenes a un broker.
+Le das un capital y decide solo cuánto tener en acciones, bonos, oro, Bitcoin y efectivo. Es **una sola cuenta**: adentro usa varias reglas a la vez, suma lo que pide cada una y hace una sola compra. El objetivo es crecer a largo plazo sin caer más de 30%. **Corre en simulación, con USD 10.000 inventados.** También puede mandar las mismas órdenes a la cuenta de práctica de Alpaca ([cómo](#cuenta-de-práctica-de-alpaca)), nunca a una con plata real.
 
 ## Reglas
 
@@ -76,8 +76,25 @@ Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
 
+## Cuenta de práctica de Alpaca
+
+Sirve para ver si las órdenes se cumplen como supone la simulación, con plata ficticia:
+
+```bash
+sudo bash scripts/cerebro.sh practica
+```
+
+- Usa las mismas reglas. Mira los cierres del día anterior y opera una vez por rueda, en los últimos 20 minutos. Vende primero y compra después. Lo que sobra va a BIL, salvo un colchón de 0,5%.
+- Usa **todo el saldo de la cuenta de práctica**, que puede ser distinto de los USD 10.000 de la simulación. Por eso `estado` compara las dos en porcentaje, sobre los mismos días.
+- La cuenta tiene que ser solo del inversor. Si encuentra otra posición, por ejemplo una compra de prueba, no opera y avisa cuál es.
+- Nunca pide prestado ni manda dos veces la misma orden: cada parte tiene como máximo una compra y una venta por día.
+- Si falla, reintenta a los 10 minutos con lo que Alpaca diga que hay.
+- **No puede usar plata real.** La dirección de la cuenta de práctica está fija en `cerebro/practice.py`, sin opción para cambiarla, y además exige `ALPACA_PAPER=true`.
+- Si reiniciás la cuenta de práctica en Alpaca, borrá `/var/lib/apex-cerebro/practica.json`: si no, el cambio de saldo parece una ganancia o una caída.
+- `quitar` apaga la simulación y la práctica. No vende lo comprado.
+
 ## Diferencias con la plata real
 
-- Opera siempre al precio de cierre exacto y con fracciones. Un broker puede dar otro precio.
+- La simulación opera siempre al precio de cierre exacto y con fracciones. La cuenta de práctica opera minutos antes, a precios de mercado, pero tampoco refleja demoras ni órdenes grandes.
 - No descuenta impuestos ni comisiones propias del broker.
 - El seguro actúa al cierre siguiente: en un derrumbe de un día no evita esa caída.

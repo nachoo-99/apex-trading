@@ -52,6 +52,10 @@ if [ -f "$data/cerebro.json" ]; then
     install -D -m 600 "$data/cerebro.json" /var/lib/apex-cerebro/estado.json
     echo "Para volver a prender el cerebro: sudo bash $APEX_DIR/scripts/cerebro.sh instalar"
 fi
+if [ -f "$data/practica.json" ]; then
+    install -D -m 600 "$data/practica.json" /var/lib/apex-cerebro/practica.json
+    echo "Y su cuenta de práctica: sudo bash $APEX_DIR/scripts/cerebro.sh practica"
+fi
 if [ -f "$data/noticias.json" ]; then
     install -D -m 600 "$data/noticias.json" /var/lib/apex-cerebro/noticias.json
     echo "Para volver a prender el plan con noticias: sudo bash $APEX_DIR/scripts/noticias.sh instalar"

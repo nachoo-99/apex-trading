@@ -1,4 +1,4 @@
-"""Daily closes from Alpaca. It never sends orders."""
+"""Daily closes from Alpaca. It only reads."""
 
 from __future__ import annotations
 
