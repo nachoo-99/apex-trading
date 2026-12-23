@@ -56,5 +56,9 @@ if [ -f "$data/tendencia.json" ]; then
     install -D -m 600 "$data/tendencia.json" /var/lib/apex-cerebro/tendencia.json
     echo "Para volver a prender la tendencia: sudo bash $APEX_DIR/scripts/tendencia.sh instalar"
 fi
+if [ -f "$data/noticias.json" ]; then
+    install -D -m 600 "$data/noticias.json" /var/lib/apex-cerebro/noticias.json
+    echo "Para volver a prender el plan con noticias: sudo bash $APEX_DIR/scripts/noticias.sh instalar"
+fi
 
 echo "Restaurado del $(date -r "$data/db.dump" '+%F %T'): $(psql_db -d "$db" -c 'SELECT count(*) FROM orders') órdenes, $(psql_db -d "$db" -c 'SELECT count(*) FROM trades') trades."

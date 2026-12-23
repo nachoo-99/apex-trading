@@ -61,6 +61,9 @@ fi
 if [ -f /var/lib/apex-cerebro/tendencia.json ]; then
     cp /var/lib/apex-cerebro/tendencia.json "$STAGE/tendencia.json"
 fi
+if [ -f /var/lib/apex-cerebro/noticias.json ]; then
+    cp /var/lib/apex-cerebro/noticias.json "$STAGE/noticias.json"
+fi
 docker inspect apex-timescaledb --format '{{.Config.Image}}' > "$STAGE/timescale_image"
 git rev-parse HEAD > "$STAGE/commit"
 
