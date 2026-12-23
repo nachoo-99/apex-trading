@@ -58,6 +58,9 @@ cp .env "$STAGE/env"
 if [ -f /var/lib/apex-cerebro/estado.json ]; then
     cp /var/lib/apex-cerebro/estado.json "$STAGE/cerebro.json"
 fi
+if [ -f /var/lib/apex-cerebro/tendencia.json ]; then
+    cp /var/lib/apex-cerebro/tendencia.json "$STAGE/tendencia.json"
+fi
 if [ -f /var/lib/apex-cerebro/noticias.json ]; then
     cp /var/lib/apex-cerebro/noticias.json "$STAGE/noticias.json"
 fi

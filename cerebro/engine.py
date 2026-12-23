@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+NAME = "Cerebro"
 WEIGHTS = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.18, "BTC/USD": 0.10}
 CRYPTO = "BTC/USD"
 CASH = "BIL"  # Treasury bills of one to three months
@@ -117,12 +118,7 @@ def advance(
         raise PriceError(f"faltan los precios del {previous}, el último día procesado")
     events: list[str] = []
     for day in days[days.index(previous) + 1 :]:
-        growth = {s: closes[day][s] / closes[previous][s] for s in state.values}
-        for symbol, change in growth.items():
-            if abs(change - 1) > MAX_DAILY_MOVE.get(symbol, MAX_DAILY_MOVE_DEFAULT):
-                raise PriceError(
-                    f"{symbol} se movió {change - 1:+.0%} el {day}: puede ser un precio mal cargado"
-                )
+        growth = daily_growth(closes, previous, day, state)
         new_month = (day.year, day.month) != (previous.year, previous.month)
         targets: dict[str, float] | None = None
         stances = stances_on(day) if stances_on else {}
@@ -150,17 +146,32 @@ def advance(
                 f"{day}: FRENO. La cuenta cayó {state.drawdown:.1%} desde su máximo. "
                 "Al próximo cierre vende todo y no compra hasta que lo rearmes."
             )
-        state.days.append(
-            {
-                "day": day.isoformat(),
-                "equity": round(state.equity, 2),
-                "drawdown": round(state.drawdown, 4),
-                "benchmark": round(state.benchmark, 2),
-            }
-        )
-        state.last_day = day.isoformat()
+        close_day(state, day)
         previous = day
     return events
+
+
+def daily_growth(closes: Closes, previous: date, day: date, state: State) -> dict[str, float]:
+    """How much each part was multiplied by, refusing jumps that look like bad data."""
+    growth = {s: closes[day][s] / closes[previous][s] for s in state.values}
+    for symbol, change in growth.items():
+        if abs(change - 1) > MAX_DAILY_MOVE.get(symbol, MAX_DAILY_MOVE_DEFAULT):
+            raise PriceError(
+                f"{symbol} se movió {change - 1:+.0%} el {day}: puede ser un precio mal cargado"
+            )
+    return growth
+
+
+def close_day(state: State, day: date) -> None:
+    state.days.append(
+        {
+            "day": day.isoformat(),
+            "equity": round(state.equity, 2),
+            "drawdown": round(state.drawdown, 4),
+            "benchmark": round(state.benchmark, 2),
+        }
+    )
+    state.last_day = day.isoformat()
 
 
 def rearm(state: State) -> None:

@@ -10,22 +10,29 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from cerebro import engine
+from cerebro import engine, trend
 from cerebro.prices import alpaca_fetch, daily_closes
 
+if TYPE_CHECKING:
+    from types import ModuleType
+
 INITIAL_AMOUNT = 10_000.0
+RULES: dict[str, ModuleType] = {"cerebro": engine, "tendencia": trend}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cerebro", description="Reparto pasivo, en simulación.")
+    parser = argparse.ArgumentParser(prog="cerebro", description="Reglas diarias, en simulación.")
     parser.add_argument("command", choices=["correr", "estado", "rearmar"])
+    parser.add_argument("--rules", choices=list(RULES), default="cerebro")
+    parser.add_argument("--versus", type=Path, help="otra simulación, para comparar en estado")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/apex-cerebro/estado.json"))
     parser.add_argument("--env", type=Path, default=Path(".env"), help="claves del bot")
     args = parser.parse_args(argv)
+    rules = RULES[args.rules]
     if args.command == "correr":
-        return run(args.state, read_env(args.env))
+        return run(args.state, read_env(args.env), rules)
     state = load(args.state)
     if state is None:
         sys.exit("Todavía no arrancó.")
@@ -35,13 +42,13 @@ def main(argv: list[str] | None = None) -> int:
         engine.rearm(state)
         save(args.state, state)
         print("Freno rearmado. Al próximo cierre vuelve a invertir.")
-        print(f"El 25% se cuenta de nuevo desde USD {state.equity:,.2f}.")
+        print(f"El {rules.BRAKE_DRAWDOWN:.0%} se cuenta de nuevo desde USD {state.equity:,.2f}.")
         return 0
-    print(summary(state))
+    print(summary(state, rules, load(args.versus) if args.versus else None))
     return 0
 
 
-def run(path: Path, env: dict[str, str]) -> int:
+def run(path: Path, env: dict[str, str], rules: ModuleType = engine) -> int:
     try:
         state = load(path)
         fetch = alpaca_fetch(env.get("ALPACA_API_KEY", ""), env.get("ALPACA_API_SECRET", ""))
@@ -49,26 +56,39 @@ def run(path: Path, env: dict[str, str]) -> int:
         closes = daily_closes(since, datetime.now(UTC), fetch)
         if state is None:
             state = engine.new_state(max(closes), INITIAL_AMOUNT)
-            plan = engine.describe(engine.target_weights(closes, max(closes)))
+            plan = engine.describe(rules.target_weights(closes, max(closes)))
             events = [f"arranca con USD {INITIAL_AMOUNT:,.0f} simulados. Al próximo cierre: {plan}"]
         else:
-            events = engine.advance(state, closes)
+            events = rules.advance(state, closes)
         save(path, state)
     except Exception as exc:
         # Whatever failed, the saved state is the last good one and the next
         # run picks up from there. Never stay silent: nobody watches this.
         print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
-        notify(env, f"no pudo correr: {exc}")
+        notify(env, f"{rules.NAME} (simulación): no pudo correr: {exc}")
         return 1
     for event in events:
         print(event)
     if events:
-        notify(env, "\n".join(events))
+        notify(env, f"{rules.NAME} (simulación): " + "\n".join(events))
     print(f"ok hasta {state.last_day}: USD {state.equity:,.2f}")
     return 0
 
 
-def summary(state: engine.State) -> str:
+def since_start(state: engine.State, other: engine.State) -> float | None:
+    """What ``other`` gained since the day ``state`` started, or None if it wasn't running."""
+    first = state.days[0]["day"] if state.days else state.last_day
+    before = [d["equity"] for d in other.days if d["day"] < first]
+    if not state.days or other.last_day != state.last_day:
+        return None
+    if not before and other.days and other.days[0]["day"] != first:
+        return None
+    return other.equity / (before[-1] if before else other.initial) - 1
+
+
+def summary(
+    state: engine.State, rules: ModuleType = engine, versus: engine.State | None = None
+) -> str:
     equity, stocks = state.equity, state.benchmark
     names = {
         "SPY": "Acciones",
@@ -78,13 +98,15 @@ def summary(state: engine.State) -> str:
         engine.CASH: "Efectivo",
     }
     lines = [
-        f"Simulación al {state.last_day} (sin plata real)",
+        f"{rules.NAME}: simulación al {state.last_day} (sin plata real)",
         f"  Cuenta:            USD {equity:,.2f} ({equity / state.initial - 1:+.1%})",
         f"  Todo en la bolsa:  USD {stocks:,.2f} ({stocks / state.initial - 1:+.1%})",
         f"  Caída desde el máximo: {state.drawdown:.1%} "
-        f"(el freno salta en {engine.BRAKE_DRAWDOWN:.0%})",
+        f"(el freno salta en {rules.BRAKE_DRAWDOWN:.0%})",
         *(f"  {names[s]:<9} {value / equity:>5.1%}" for s, value in state.values.items()),
     ]
+    if versus and (gain := since_start(state, versus)) is not None:
+        lines.insert(3, f"  El cerebro, en esos mismos días: {gain:+.1%}")
     if state.braked:
         lines.append("  FRENO ACTIVADO: no compra hasta que lo rearmes.")
     elif state.rebalance_next:
@@ -132,7 +154,7 @@ def notify(env: dict[str, str], text: str) -> None:
     token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     if not (token and chat):
         return
-    data = urllib.parse.urlencode({"chat_id": chat, "text": f"Cerebro (simulación): {text}"})
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text})
     try:
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         with urllib.request.urlopen(url, data=data.encode(), timeout=20):

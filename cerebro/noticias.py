@@ -342,10 +342,10 @@ def run(path: Path, env: dict[str, str], client: Any, now: datetime) -> int:
         # Outside our own errors, only the type: the text can be anything.
         known = isinstance(exc, (PlanError, engine.PriceError))
         messages.append(f"hoy no hay plan nuevo: {exc if known else type(exc).__name__}")
-        notify(env, "con noticias: " + "\n\n".join(messages))
+        notify(env, "Cerebro (simulación) con noticias: " + "\n\n".join(messages))
         return 1
     if messages:
-        notify(env, "con noticias: " + "\n\n".join(messages))
+        notify(env, "Cerebro (simulación) con noticias: " + "\n\n".join(messages))
     print(f"ok hasta {followed.last_day}: con noticias USD {followed.equity:,.2f}, "
           f"sin noticias USD {plain.equity:,.2f}")
     return 0
