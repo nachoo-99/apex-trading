@@ -1,4 +1,4 @@
-"""The passive split: rules, prices and daily run."""
+"""The account: its rules, its insurance, prices and daily run."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from cerebro import engine
 from cerebro.engine import CASH, PriceError, advance, new_state, rearm, target_weights
 from cerebro.prices import daily_closes
 
-START = date(2025, 1, 1)
+START = date(2024, 10, 28)
+NEEDED = engine.HISTORY_DAYS  # START + 275 days = 30 July
 
 
 def closes_from(**series: list[float]) -> engine.Closes:
@@ -32,112 +33,217 @@ def invested(size: int, tail: list[float]) -> tuple[engine.State, engine.Closes]
     return new_state(START + timedelta(days=size - 1), 10_000), closes
 
 
-def test_halves_only_the_parts_below_their_average():
-    closes = closes_from(SPY=rising(220), IEF=rising(220)[::-1], GLD=rising(220))
-    assert target_weights(closes, max(closes)) == {
-        "SPY": 0.54, "IEF": 0.09, "GLD": 0.18, "BTC/USD": 0.05,
+def everything(prices: list[float]) -> tuple[engine.State, engine.Closes]:
+    """Every part follows the same prices, and the account starts when it has the history."""
+    closes = closes_from(**dict.fromkeys(engine.WEIGHTS, prices))
+    return new_state(START + timedelta(days=NEEDED - 1), 10_000), closes
+
+
+# --- What each rule asks for ---------------------------------------------------
+
+
+def test_the_split_halves_only_the_parts_below_their_average():
+    closes = closes_from(SPY=rising(NEEDED), IEF=rising(NEEDED)[::-1], GLD=rising(NEEDED))
+    assert engine.ask_rules(closes, max(closes))["reparto"] == {
+        "SPY": 0.54,
+        "IEF": 0.09,
+        "GLD": 0.18,
+        "BTC/USD": 0.05,
     }
 
 
-def test_needs_200_closes():
-    closes = closes_from(SPY=rising(199))
+def test_the_trend_holds_what_rose_and_nothing_of_what_fell():
+    closes = closes_from(SPY=rising(NEEDED), GLD=rising(NEEDED)[::-1])
+    assert engine.ask_rules(closes, max(closes))["tendencia"] == {
+        "SPY": 0.54,
+        "IEF": 0,
+        "GLD": 0,
+        "BTC/USD": 0,
+    }
+
+
+def test_the_trend_enters_in_steps():
+    # Above its price of 250 sessions ago only in the last 10 days.
+    closes = closes_from(SPY=[100.0] * (NEEDED - 10) + [101.0] * 10)
+    trend = engine.ask_rules(closes, max(closes))["tendencia"]
+    assert trend["SPY"] == pytest.approx(0.54 * 10 / 25)
+
+
+def test_one_account_adds_up_the_share_of_each_rule():
+    assert sum(engine.SHARES.values()) == 1
+    assert set(engine.SHARES) == set(engine.RULES)
+    closes = closes_from(SPY=rising(NEEDED), IEF=rising(NEEDED)[::-1])
+    weights = target_weights(closes, max(closes))
+    assert weights["SPY"] == pytest.approx(0.54)
+    assert weights["IEF"] == pytest.approx(0.045)  # half of a half, and nothing
+
+
+def test_needs_the_whole_history():
+    closes = closes_from(SPY=rising(NEEDED - 1))
     with pytest.raises(PriceError):
         target_weights(closes, max(closes))
 
 
+def test_the_prices_downloaded_cover_that_history():
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return {"bars": {}}
+
+    now = datetime(2026, 12, 22, 23, tzinfo=UTC)
+    with pytest.raises(PriceError):
+        daily_closes(None, now, fetch)
+    start = date.fromisoformat(asked[0].split("start=")[1][:10])
+    days = [start + timedelta(days=i) for i in range((now.date() - start).days)]
+    holidays = 20
+    assert sum(d.weekday() < 5 for d in days) - holidays >= NEEDED
+
+
+# --- What the account does -----------------------------------------------------
+
+
 def test_buys_at_the_next_close_and_pays_the_cost():
-    state, closes = invested(210, [121.0])
+    state, closes = invested(NEEDED, [127.5])
     advance(state, closes)
-    # Gold and Bitcoin never moved, so they aren't above their average.
-    cost = 10_000 * ((0.54 + 0.18 + 0.09) * 0.0005 + 0.05 * 0.0025)
+    # Gold and Bitcoin never moved: half from the split, nothing from the trend.
+    weights = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.045, "BTC/USD": 0.025}
+    cost = 10_000 * sum(w * engine.COST[s] for s, w in weights.items())
     assert state.equity == pytest.approx(10_000 - cost)
-    assert state.values["SPY"] / state.equity == pytest.approx(0.54)
-    assert state.values[CASH] / state.equity == pytest.approx(0.14)
+    for symbol, weight in weights.items():
+        assert state.values[symbol] == pytest.approx(10_000 * weight)
 
 
-def test_trades_only_on_the_first_day_of_a_month():
-    size = 210  # START + 210 days = 30 July
-    state, closes = invested(size, rising(80)[:70])
-    # Keep the moves small: only the calendar matters here.
-    for i, day in enumerate(sorted(closes)[size:]):
-        closes[day]["SPY"] = 121 + i * 0.1
+def test_the_split_only_changes_its_mind_on_a_new_month():
+    # From 30 July, SPY falls under its average but not under its price of a year ago.
+    state, closes = invested(NEEDED, [110.0] * 10)
+    advance(state, {d: c for d, c in closes.items() if d <= date(2025, 7, 31)})
+    assert state.asked["reparto"]["SPY"] == 0.54
     advance(state, closes)
-    assert sorted({t["day"] for t in state.trades}) == [
-        "2025-07-30", "2025-08-01", "2025-09-01", "2025-10-01",
-    ]
+    assert state.asked["reparto"]["SPY"] == 0.27
+    sold = [t["day"] for t in state.trades if t["symbol"] == "SPY" and t["amount"] < 0]
+    assert sold[0] == "2025-08-01"
+
+
+def test_ignores_small_differences():
+    state, closes = invested(NEEDED, [127.5 + i * 0.1 for i in range(60)])
+    advance(state, closes)
+    assert {t["day"] for t in state.trades} == {"2025-07-30"}
+
+
+def test_never_spends_more_than_it_has():
+    state, closes = everything(rising(NEEDED + 60))
+    advance(state, closes)
+    assert state.values[CASH] >= 0
+    assert state.values["SPY"] / state.equity == pytest.approx(0.54, abs=0.01)
 
 
 def test_decision_ignores_the_price_it_trades_at():
-    # SPY closes below its average the very day of the trade.
-    state, closes = invested(210, [100.0])
+    # The day it buys, SPY closes under its average and its price of a year ago.
+    state, closes = invested(NEEDED, [101.0])
     advance(state, closes)
-    assert state.values["SPY"] / state.equity == pytest.approx(0.54)
+    assert state.values["SPY"] / state.equity == pytest.approx(0.54, abs=0.001)
 
 
-def test_brake_sells_everything_at_the_next_close_and_stays_out():
-    crash = [120.0, 98.0, 80.0, 66.0, 56.0, 56.0, 65.0] + [65.0] * 60
-    state, closes = invested(212, crash)
+def test_insurance_starts_near_12_percent_and_ends_at_the_limit():
+    assert engine.insurance(0.0) == engine.insurance(0.11) == 1
+    assert 0 < engine.insurance(0.25) < engine.insurance(0.15) < 1
+    assert engine.insurance(0.30) == engine.insurance(0.40) == 0
+
+
+def test_a_slow_crash_shrinks_the_account_and_stays_over_the_limit():
+    # Falls 2% a day for a month while the trend is still up.
+    top = [100 + i * 0.7 for i in range(NEEDED)]
+    state, closes = everything(top + [top[-1] * 0.98**i for i in range(30)])
+    advance(state, closes)
+    assert 0.12 < max(d["drawdown"] for d in state.days) < engine.BRAKE_DRAWDOWN
+    assert state.values["SPY"] / state.equity < 0.4
+    assert not state.braked
+
+
+def crash() -> tuple[engine.State, engine.Closes]:
+    top = rising(NEEDED)
+    return everything(top + [top[-1] * x for x in (1, 0.8, 0.64, 0.5, 0.5)])
+
+
+def test_a_sudden_crash_past_the_limit_sells_everything_and_stays_out():
+    state, closes = crash()
     events = advance(state, closes)
-    braked = next(d for d in state.days if d["drawdown"] >= engine.BRAKE_DRAWDOWN)
-    sold = {t["day"] for t in state.trades if t["day"] > braked["day"]}
-    assert sold == {(date.fromisoformat(braked["day"]) + timedelta(days=1)).isoformat()}
     assert state.braked
-    assert state.values["SPY"] == 0
     assert state.values[CASH] == pytest.approx(state.equity)
     assert sum("FRENO" in e for e in events) == 1
 
 
 def test_rearm_invests_again_without_tripping_on_the_old_peak():
-    state, closes = invested(212, [120.0, 98.0, 80.0, 66.0, 56.0, 56.0])
+    state, closes = crash()
     advance(state, closes)
-    assert state.braked
     rearm(state)
-    last = max(closes)
-    closes[last + timedelta(days=1)] = dict(closes[last])
+    closes[max(closes) + timedelta(days=1)] = dict(closes[max(closes)])
     advance(state, closes)
     assert not state.braked
     assert state.values["SPY"] > 0
 
 
 def test_several_days_at_once_equal_one_by_one():
-    _, closes = invested(210, [121 + i * 0.3 for i in range(50)])
-    together = new_state(START + timedelta(days=209), 10_000)
+    together, closes = invested(NEEDED, rising(NEEDED)[::-1][:60])
+    daily, _ = invested(NEEDED, [])
     advance(together, closes)
-    daily = new_state(START + timedelta(days=209), 10_000)
-    for day in sorted(closes)[210:]:
+    for day in sorted(closes)[NEEDED:]:
         advance(daily, {d: c for d, c in closes.items() if d <= day})
     assert daily == together
 
 
 def test_later_price_adjustments_do_not_change_the_money():
     # After a split Alpaca rescales the whole history.
-    state, closes = invested(210, [121.0, 122.0])
+    state, closes = invested(NEEDED, [127.5, 128.0])
     rescaled = {d: {**c, "SPY": c["SPY"] / 10} for d, c in closes.items()}
-    plain, _ = invested(210, [])
+    plain, _ = invested(NEEDED, [])
     advance(plain, closes)
     advance(state, rescaled)
     assert state.equity == pytest.approx(plain.equity)
 
 
+def test_goes_on_from_the_account_saved_before_it_had_two_rules():
+    # What the server has on 2026-12-22: started, nothing bought yet.
+    state, closes = invested(NEEDED, [127.5])
+    saved = state.to_dict()
+    del saved["asked"], saved["stances"]
+    old = engine.State.from_dict(saved)
+    advance(old, closes)
+    advance(state, closes)
+    assert old == state
+
+
+def test_goes_on_from_an_account_that_had_already_bought():
+    state, closes = invested(NEEDED, [127.5, 127.6])
+    first_day = {d: c for d, c in closes.items() if d < max(closes)}
+    advance(state, first_day)
+    saved = state.to_dict()
+    del saved["asked"], saved["stances"]
+    old = engine.State.from_dict(saved)
+    advance(old, closes)
+    assert set(old.asked) == set(engine.RULES)
+
+
 def test_adds_bitcoin_to_a_simulation_that_started_without_it():
-    state, closes = invested(210, [121.0, 121.1])
+    state, closes = invested(NEEDED, [127.5, 127.6])
     saved = state.to_dict()
     del saved["values"]["BTC/USD"]
     saved["rebalance_next"] = False
     state = engine.State.from_dict(saved)
     advance(state, closes)
-    assert state.values["BTC/USD"] / state.equity == pytest.approx(0.05, rel=0.01)
+    assert state.values["BTC/USD"] / state.equity == pytest.approx(0.025, rel=0.01)
 
 
 def test_accepts_a_bitcoin_crash_that_would_be_impossible_for_a_fund():
-    state, closes = invested(210, [121.0, 121.1])
+    state, closes = invested(NEEDED, [127.5, 127.6])
     closes[max(closes)]["BTC/USD"] = 60.0
     advance(state, closes)
     assert state.last_day == max(closes).isoformat()
 
 
 def test_rejects_an_impossible_price():
-    state, closes = invested(210, [12.1])
+    state, closes = invested(NEEDED, [12.1])
     with pytest.raises(PriceError, match="SPY"):
         advance(state, closes)
 
@@ -228,7 +334,7 @@ def daily_run(tmp_path, monkeypatch):
 
 def test_starts_then_buys_then_has_nothing_to_do(daily_run, capsys):
     run, box, path = daily_run
-    closes = closes_from(SPY=rising(211))
+    closes = closes_from(SPY=rising(NEEDED + 1))
     box["closes"] = {d: c for d, c in closes.items() if d < max(closes)}
     assert run() == 0
     assert json.loads(path.read_text())["trades"] == []
@@ -240,12 +346,16 @@ def test_starts_then_buys_then_has_nothing_to_do(daily_run, capsys):
     assert path.read_text() == saved
     assert len(box["sent"]) == 2
     assert run("estado") == 0
-    assert "sin plata real" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "sin plata real" in shown
+    assert "tendencia" not in shown
+    assert run("detalle") == 0
+    assert "tendencia (pesa 50%): 54% acciones" in capsys.readouterr().out
 
 
 def test_a_failure_warns_and_keeps_the_last_good_state(daily_run):
     run, box, path = daily_run
-    box["closes"] = closes_from(SPY=rising(210))
+    box["closes"] = closes_from(SPY=rising(NEEDED))
     run()
     saved = path.read_text()
     box["closes"] = PriceError("Alpaca no responde")
@@ -256,7 +366,7 @@ def test_a_failure_warns_and_keeps_the_last_good_state(daily_run):
 
 def test_rearm_is_refused_when_the_brake_is_off(daily_run):
     run, box, _ = daily_run
-    box["closes"] = closes_from(SPY=rising(210))
+    box["closes"] = closes_from(SPY=rising(NEEDED))
     run()
     with pytest.raises(SystemExit):
         run("rearmar")

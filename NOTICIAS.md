@@ -1,6 +1,6 @@
 # Plan con noticias
 
-El [cerebro](CEREBRO.md) reparte la plata con una regla fija que mira solo precios. Esto le suma un plan: una vez por día de bolsa, Claude lee las noticias, escribe qué ve y qué busca, y decide si conviene tener más, lo normal o menos de cada parte. **Corre en simulación, con USD 10.000 inventados.** No tiene código para mandar órdenes a un broker.
+El [cerebro](CEREBRO.md) reparte la plata con reglas fijas que miran solo precios. Esto le suma un plan: una vez por día de bolsa, Claude lee las noticias, escribe qué ve y qué busca, y decide si conviene tener más, lo normal o menos de cada parte. **Corre en simulación, con USD 10.000 inventados.** No tiene código para mandar órdenes a un broker.
 
 ## Qué hace cada día
 
@@ -15,7 +15,7 @@ El [cerebro](CEREBRO.md) reparte la plata con una regla fija que mira solo preci
 | --- | --- |
 | Elegir cantidades libres | Solo hay tres posturas: la mitad de lo que pide la regla, lo normal, o un cuarto más |
 | Invertir plata prestada | Si todo suma más de 100%, se achica en proporción |
-| Apagar el freno de 25% | El freno se mira aparte y manda sobre el plan |
+| Apagar el seguro de caída | Se calcula aparte, después del plan, y manda sobre él |
 | Apartarse sin motivo | Sin una noticia real citada, la postura vuelve a "normal" |
 | Obedecer a una noticia | Los titulares van como datos. Aunque uno engañara al modelo, solo podría mover una postura |
 | Seguir con un plan viejo | A los 7 días vence y decide la regla sola |
@@ -23,7 +23,7 @@ El [cerebro](CEREBRO.md) reparte la plata con una regla fija que mira solo preci
 
 ## Cuánto daño puede hacer un plan malo
 
-Se midió con precios de 2001 a 2026 y, con 10% de Bitcoin, de 2015 a 2026, sin usar el modelo:
+Se midió con precios de 2001 a 2026 y, con 10% de Bitcoin, de 2015 a 2026, sin usar el modelo. **Estos números son de la versión anterior del cerebro** (solo reparto, con freno de 25%) y no se repitieron con las dos reglas juntas:
 
 | Planes | Caída máxima | Freno |
 | --- | --- | --- |
