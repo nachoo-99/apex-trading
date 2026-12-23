@@ -79,7 +79,7 @@ El límite es 0,0007 (0,01 dividido 14 variantes) y hay que cumplirlo en las tre
 - Aguanta costos más altos a medias: con 10 bps por lado el Sharpe baja de 0,72 a 0,47.
 - No es estable: de 2001 a 2006 vender el hueco perdió 10 bps por trade en esas empresas.
 - Los precios de apertura parecen reales. En los trades desde enero de 2025, la apertura de otra serie de Yahoo da un resultado similar (112 bps contra 106 al vender). Comprar, en cambio, no ganó en ese tramo.
-- Falta lo decisivo: el libro usa el mismo precio de apertura para decidir y para comprar, y eso no se puede hacer. Hay que repetirlo entrando uno a cinco minutos después, con velas de 1 minuto de Alpaca.
+- **Con una entrada posible no alcanza.** Ver la sección siguiente.
 
 **Límites.** Las listas de empresas se escribieron de memoria como eran a fines de 2012 y les faltan las que después desaparecieron, lo que mejora sobre todo a comprar y esperar. Quedaron afuera las estrategias con futuros (roll, calendarios, VX) y los arbitrajes que exigen elegir acciones por cointegración.
 
@@ -87,6 +87,23 @@ El límite es 0,0007 (0,01 dividido 14 variantes) y hay que cumplirlo en las tre
 python scripts/download_daily_bars.py --out daily $(python -m scripts.backtest_daily --list)
 python -m scripts.backtest_daily --data daily   # --only 13 14 para algunas
 ```
+
+### El hueco de apertura con entrada real: no pasa (23/12/2026)
+
+`scripts/backtest_gap_minutes.py` repite la venta con velas de 1 minuto de Alpaca, de 2016 a 2026. La señal es la misma, pero la orden entra en el primer precio de las 9:31, un minuto después de verla, y sale a las 15:59.
+
+| Empresas | Trades | Al precio de apertura | 9:31 | 9:35 | 10:00 |
+|---|---|---|---|---|---|
+| 88 grandes | 384 | +13 bps | -4 | -17 | -31 |
+| Otras 244 | 680 | +49 bps | +48 | +33 | +15 |
+| Las 332 juntas | 982 | +45 bps | +39 | +23 | +5 |
+
+- Operando las 332, con 5 bps de costo por lado, queda en 2,6% por año sobre el efectivo, con p = 0,034. El límite es 0,0007. Con 10 bps baja a 1,7% y p = 0,12.
+- En las empresas grandes, las más fáciles de operar, la ganancia desaparece en el primer minuto.
+- Casi todo viene de 2023 a 2026. De 2020 a 2022 las 332 dieron 9 bps por trade, menos de lo que cuesta operar.
+- Comprar los huecos hacia abajo también queda en nada entrando a las 9:31: +4 bps en las 244 y -7 en las grandes.
+
+Queda descartada para plata real. La única prueba limpia que queda es hacia adelante, con días que todavía no pasaron.
 
 ## Búsqueda amplia con vectorbt: 3.250 combinaciones, ninguna pasa (22/12/2026)
 
