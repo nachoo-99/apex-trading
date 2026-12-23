@@ -67,8 +67,8 @@ jobs:
       - name: Install dependencies (locked, with vectorbt)
         run: uv sync --frozen --extra dev --extra backtest --python 3.12
 
-      - name: Same trades as vectorbt
-        run: uv run --no-sync python -c "import vectorbt" && uv run --no-sync pytest -v tests/test_backtest_crosscheck.py
+      - name: Same trades as vectorbt, and the wide search
+        run: uv run --no-sync python -c "import vectorbt" && uv run --no-sync pytest -v tests/test_backtest_crosscheck.py tests/test_backtest_sweep.py
 
   # Installs the reduced stack the way a new machine does, wipes it and brings
   # it back from the backup. Also proves the image builds.

@@ -68,6 +68,7 @@ class Job:
     minutes: int
     cost_bps: float
     allow_short: bool
+    strategies: tuple[str, ...] = ()  # empty: those enabled in the settings
 
 
 @dataclass(slots=True)
@@ -96,6 +97,7 @@ def main() -> int:
             minutes=minutes,
             cost_bps=args.cost_bps,
             allow_short=not args.no_short,
+            strategies=tuple(args.strategies),
         )
         for minutes in args.minutes
         for i in range(0, len(months) - 1, size)
@@ -175,11 +177,15 @@ def _prepare(job: Job) -> Settings:
     settings = get_settings()
     strategies = {}
     for name, cfg in settings.strategies.items():
-        if not cfg.enabled:
+        if name not in job.strategies if job.strategies else not cfg.enabled:
             continue
         # Keep each strategy's own list where it applies.
         own = [s for s in getattr(cfg, "symbols", []) if s in job.symbols]
-        strategies[name] = cfg.model_copy(update={"symbols": own or list(job.symbols)})
+        strategies[name] = cfg.model_copy(
+            update={"symbols": own or list(job.symbols), "enabled": True}
+        )
+    if missing := set(job.strategies) - set(strategies):
+        raise ValueError(f"unknown strategies: {sorted(missing)}")
     return settings.model_copy(update={"strategies": strategies})
 
 
@@ -220,8 +226,9 @@ def _print(
 ) -> None:
     job = variants[best][0].job
     shorts = "con" if job.allow_short else "sin"
+    names = ", ".join(variants[best][0].luck)
     print(f"\n{', '.join(job.symbols)} | costo {job.cost_bps} bps por cada compra o venta | "
-          f"{shorts} ventas en corto")
+          f"{shorts} ventas en corto | {names}")
 
     problems = sorted({p for r in variants[min(variants)] for p in r.problems})
     print("\nControl de los precios: " + ("sin problemas" if not problems else ""))
@@ -390,6 +397,7 @@ def _parse_args() -> argparse.Namespace:
         "--simulations", type=int, default=0, help="made-up markets to run the best variant on"
     )
     parser.add_argument("--cost-bps", type=float, default=0, help="commission + spread, per side")
+    parser.add_argument("--strategies", nargs="+", default=[], help="only these strategies")
     parser.add_argument("--no-short", action="store_true", help="for spot accounts")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--save", type=Path, help="keep every trade in a pickle")

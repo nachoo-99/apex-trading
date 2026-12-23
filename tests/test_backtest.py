@@ -26,7 +26,7 @@ from config import Settings, get_settings
 from feeds.aggregator import Bar
 from models import Side, Signal, SignalAction, Trade, TradeStatus
 from scripts import download_alpaca_bars
-from scripts.backtest import Job, PeriodResult, _walk_forward
+from scripts.backtest import Job, PeriodResult, _prepare, _walk_forward
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -343,3 +343,12 @@ def test_walk_forward_only_looks_back(tmp_path: Path) -> None:
     chosen, result = _walk_forward(variants)
     assert chosen == [5, 60]  # the first pick is wrong, because it couldn't know
     assert result.total == pytest.approx(0.99**30 * 1.02**30 - 1, abs=0.01)
+
+
+def test_only_the_chosen_strategies_run(tmp_path: Path) -> None:
+    job = Job(tmp_path, ("AAPL", "TTWO"), START, START, 1, 0, allow_short=True)
+    assert set(_prepare(job).strategies) == {"mean_reversion", "momentum"}
+    alone = _prepare(replace(job, strategies=("mean_reversion",)))
+    assert set(alone.strategies) == {"mean_reversion"}
+    with pytest.raises(ValueError, match="unknown"):
+        _prepare(replace(job, strategies=("typo",)))
