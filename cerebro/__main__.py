@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from cerebro import engine
 from cerebro.prices import alpaca_fetch, daily_closes
@@ -104,11 +105,15 @@ def load(path: Path) -> engine.State | None:
 
 
 def save(path: Path, state: engine.State) -> None:
+    write_json(path, state.to_dict())
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
     """All or nothing: a crash halfway leaves the previous file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".tmp")
     with partial.open("w", encoding="utf-8") as text:
-        json.dump(state.to_dict(), text, indent=1)
+        json.dump(data, text, indent=1)
         text.flush()
         os.fsync(text.fileno())
     partial.replace(path)
