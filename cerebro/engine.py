@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from cerebro.companies import Part
+
 WEIGHTS = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.18, "BTC/USD": 0.10}
 CRYPTO = "BTC/USD"
 CASH = "BIL"  # Treasury bills of one to three months
@@ -76,10 +78,16 @@ class State:
     stances: dict[str, str] = field(default_factory=dict)
     # The trades of a model and what is left of them. None if it was never turned on.
     trader: dict[str, Any] | None = None
+    # Companies kept for years (``companies.py``). None if they were never turned on.
+    companies: dict[str, Any] | None = None
 
     @property
     def equity(self) -> float:
-        return sum(self.values.values()) + self.in_trades
+        return sum(self.values.values()) + self.in_trades + self.in_companies
+
+    @property
+    def in_companies(self) -> float:
+        return float(sum(c["value"] for c in self.companies["open"])) if self.companies else 0.0
 
     @property
     def in_trades(self) -> float:
@@ -169,11 +177,13 @@ def advance(
     closes: Closes,
     stances_on: Callable[[date], dict[str, str]] | None = None,
     trades: Callable[[State, date, date], list[str]] | None = None,
+    companies: Part | None = None,
 ) -> list[str]:
     """Process every day after ``state.last_day``. Returns what a person should know.
 
     ``stances_on`` gives the plan known before the close of a day, if there is one.
-    ``trades`` moves the trades of a model from one day to the next.
+    ``trades`` moves the trades of a model from one day to the next, and ``companies``
+    the ones kept for years, which take their money from the part in shares.
 
     The state is only touched once each day's prices were checked.
     """
@@ -189,13 +199,22 @@ def advance(
         asked, targets = decide(state, closes, previous, new_month, stances)
         if trades:
             events += trades(state, previous, day)
+        if companies:
+            events += companies.grow(state, previous, day)
         for symbol, change in growth.items():
             state.values[symbol] *= change
         state.benchmark *= growth[STOCKS]
         state.peak = max(state.peak, state.equity)
         state.asked, state.stances = asked, stances
-        if _trade(state, targets, day):
-            events.append(f"{day}: {describe(holdings(state))}")
+        room = targets[STOCKS]
+        if companies:
+            targets[STOCKS] = room - companies.planned(state, room)
+        traded = _trade(state, targets, day)
+        chosen = companies.trade(state, room, day) if companies else []
+        if traded:
+            others = (state.in_companies + state.in_trades) / state.equity
+            events.append(f"{day}: {describe(holdings(state), others)}")
+        events += chosen
         state.rebalance_next = False
         if not state.braked and state.drawdown >= BRAKE_DRAWDOWN:
             state.braked = True
@@ -253,10 +272,13 @@ def holdings(state: State) -> dict[str, float]:
     return {s: state.values[s] / state.equity for s in WEIGHTS}
 
 
-def describe(targets: dict[str, float]) -> str:
+def describe(targets: dict[str, float], others: float = 0.0) -> str:
+    """``others`` is what is in companies and in trades, which aren't one of the parts."""
     names = {"SPY": "acciones", "IEF": "bonos", "GLD": "oro", CRYPTO: "Bitcoin"}
     parts = [f"{percent(targets[s])} {names[s]}" for s in WEIGHTS]
-    return ", ".join(parts) + f" y {percent(1 - sum(targets.values()))} efectivo"
+    if round(others, 3):
+        parts.append(f"{percent(others)} empresas y trades")
+    return ", ".join(parts) + f" y {percent(1 - sum(targets.values()) - others)} efectivo"
 
 
 def percent(share: float) -> str:
