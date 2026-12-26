@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cerebro import __main__ as cli
-from cerebro import bets, engine, trader
+from cerebro import bets, engine, playbook, trader
 from cerebro.engine import CASH
 from cerebro.model import PlanError
 
@@ -138,6 +138,32 @@ def test_a_halted_share_keeps_its_value():
     assert state.equity == before
 
 
+def test_a_trend_trade_lets_the_gain_run_and_leaves_when_it_turns():
+    state = state_with_trader()
+    state.trader["orders"] = [order(target=None, trail=0.10, max_sessions=60)]
+    play(
+        state,
+        (100, 112, 99, 110),  # a fixed target would have sold here
+        (110, 131, 109, 130),
+        (130, 151, 129, 150),
+        (149, 149, 130, 132),  # 10% under the highest close: 135
+    )
+    (done,) = state.trader["closed"]
+    assert done["price"] == pytest.approx(135)
+    assert "había subido" in done["why"]
+    assert done["first_stop"] == 95
+
+
+def test_the_exit_never_goes_down_nor_uses_the_same_day():
+    state = state_with_trader()
+    state.trader["orders"] = [order(target=None, trail=0.10, max_sessions=60)]
+    play(state, (100, 101, 96, 97))
+    assert state.trader["open"][0]["stop"] == 95
+    bars = {NEXT: (100, 101, 96, 97), NEXT + timedelta(days=1): (97, 125, 96, 120)}
+    bets.session(state, NEXT, NEXT + timedelta(days=1), {"QQQ": bars})
+    assert state.trader["open"][0]["stop"] == pytest.approx(108)
+
+
 # --- Limits of the whole account --------------------------------------------------
 
 
@@ -220,6 +246,8 @@ def test_the_account_and_the_trades_move_together():
 def closed_trades(count: int, gain: float, listed: float = 0.0) -> list[dict]:
     return [
         {
+            "rules": bets.VERSION,
+            "strategy": "lider",
             "gain": gain + (0.01 if i % 2 else -0.01),
             "list": listed,
             "dollars": gain * 250,
@@ -250,19 +278,30 @@ def test_is_judged_once_against_the_list(count, gain, listed, expected):
 
 
 def market(until: date = DAY, size: int = 260) -> dict:
-    days = {
-        until - timedelta(days=size - 1 - i): {
-            "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.0, "v": 1000.0,
-        }
-        for i in range(size)
-    }  # fmt: skip
-    return {s: dict(days) for s in trader.UNIVERSE}
+    """Everything goes up 0.1% a day until 100, and moves 2% within the day."""
+    days = {}
+    for i in range(size):
+        price = 100 * 1.001 ** (i - size + 1)
+        days[until - timedelta(days=size - 1 - i)] = {
+            "o": price, "h": price * 1.01, "l": price * 0.99, "c": price, "v": 1000.0,
+        }  # fmt: skip
+    return {s: dict(days) for s in (*trader.UNIVERSE, *trader.REFERENCES)}
+
+
+def falling(names) -> dict:
+    """The same list, with ``names`` 30% down in the last ten days."""
+    bars = market()
+    for symbol in names:
+        for i, day in enumerate(sorted(bars[symbol])[-10:]):
+            bar = bars[symbol][day]
+            bars[symbol][day] = {k: v * (1 - 0.03 * (i + 1)) for k, v in bar.items()}
+    return bars
 
 
 def proposal(**changes) -> dict:
     return {
-        "simbolo": "QQQ", "motivo": "m", "se_equivoca_si": "x",
-        "stop": 95.0, "objetivo": 110.0, "ruedas": 5,
+        "simbolo": "QQQ", "estrategia": "lider", "motivo": "m", "se_equivoca_si": "x",
+        "stop": 95.0, "objetivo": None, "ruedas": None,
     } | changes  # fmt: skip
 
 
@@ -274,8 +313,10 @@ def proposal(**changes) -> dict:
         {"stop": 99.5},
         {"stop": 101.0},
         {"stop": -5.0},
-        {"objetivo": 102.0},
-        {"ruedas": 60},
+        {"simbolo": "LLY"},  # not a leader
+        {"estrategia": "ruptura"},  # normal volume
+        {"estrategia": "refugio"},  # the market is fine
+        {"estrategia": "inventada"},
         {"motivo": " "},
     ],
 )
@@ -285,6 +326,73 @@ def test_leaves_out_what_breaks_the_limits(bad):
     orders, refused = trader.check(answer, account, market(), DAY, 4)
     assert [o["symbol"] for o in orders] == ["XLE"]
     assert len(refused) == 1
+
+
+def test_a_trend_order_has_its_exit_written_by_the_code():
+    account = state_with_trader().trader
+    answer = {"trades": [proposal(objetivo=101.0, ruedas=1), proposal(simbolo="XLE", stop=90.0)]}
+    first, second = trader.check(answer, account, market(), DAY, 4)[0]
+    assert (first["target"], first["max_sessions"]) == (None, playbook.TREND_SESSIONS)
+    assert first["trail"] == pytest.approx(0.06, abs=0.001)  # three daily ranges of 2%
+    assert second["trail"] == pytest.approx(0.10)  # its first stop is further
+    assert "la salida sube detrás" in bets.exit_plan(first)
+
+
+@pytest.mark.parametrize(
+    ("changes", "accepted"),
+    [
+        ({"objetivo": 110.0, "ruedas": 5}, True),
+        ({"objetivo": 104.0, "ruedas": 5}, False),
+        ({"objetivo": 110.0, "ruedas": 20}, False),
+        ({"objetivo": 110.0}, False),
+        ({"ruedas": 5}, False),
+    ],
+)
+def test_a_bounce_needs_its_own_target_and_time(changes, accepted):
+    given = proposal(estrategia="rebote") | changes
+    measured = {"rsi": 30, "over_200": 0.1, "range": 0.02}
+    written = {
+        "strategy": "rebote", "stop": 95.0, "last": 100.0,
+        "target": given["objetivo"], "max_sessions": given["ruedas"],
+    }  # fmt: skip
+    said = playbook.objection(written, measured, playbook.GOOD, set())
+    assert (said is None) == accepted
+
+
+def test_the_state_of_the_market():
+    names = list(trader.UNIVERSE)
+
+    def state(down):
+        return playbook.market(playbook.measures(falling(down), names))
+
+    assert state([]) == playbook.GOOD
+    assert state(["SPY"]) == playbook.MIXED
+    assert state(names) == playbook.MIXED
+    assert state(["SPY", *names]) == playbook.BAD
+
+
+def losing(count: int, strategy: str = "lider") -> list[dict]:
+    return [t | {"strategy": strategy} for t in closed_trades(count, -0.02)]
+
+
+def test_a_strategy_that_loses_to_the_list_is_paused_for_good():
+    account = state_with_trader().trader
+    account["closed"] = losing(playbook.PAUSE_AFTER - 1)
+    assert not playbook.paused(account)
+    account["closed"] = losing(playbook.PAUSE_AFTER)
+    assert playbook.paused(account) == {"lider"}
+    orders, refused = trader.check({"trades": [proposal()]}, account, market(), DAY, 4)
+    assert not orders
+    assert "pausa" in refused[0]
+    account["closed"] += closed_trades(5, 0.9)
+    assert playbook.paused(account) == {"lider"}
+
+
+def test_trades_from_before_the_strategies_do_not_count():
+    account = state_with_trader().trader
+    account["closed"] = [{k: v for k, v in t.items() if k != "rules"} for t in losing(100)]
+    assert "Van 0 de 100" in bets.verdict(account)
+    assert not playbook.paused(account)
 
 
 def test_no_repeats_and_two_a_day_at_most():
@@ -312,8 +420,10 @@ def test_never_enters_at_an_opening_it_could_have_seen(written, expected):
 def test_the_prompt_has_the_whole_list_and_no_later_prices():
     prompt = trader.build_prompt(state_with_trader().trader, market(), DAY, 4)
     data = json.loads(prompt.split("\n\n", 1)[1])
-    assert set(data["mercado"]) == set(trader.UNIVERSE)
-    assert data["mercado"]["QQQ"]["dias_apertura_max_min_cierre_volumen"][-1][0] == "12-23"
+    assert set(data["lista"]) == set(trader.UNIVERSE)
+    assert set(data["panorama"]["referencias"]) == set(trader.REFERENCES)
+    assert data["panorama"]["estado"] == playbook.GOOD
+    assert data["lista"]["QQQ"]["dias_apertura_max_min_cierre_volumen"][-1][0] == "12-23"
     assert len(prompt) < 120_000
 
 
@@ -347,7 +457,10 @@ def ask(monkeypatch):
 
 
 def test_asks_once_per_close_and_writes_the_plan_down(ask):
-    state, client = state_with_trader(), Client({"lectura": "l", "trades": [proposal()]})
+    state, client = (
+        state_with_trader(),
+        Client({"mercado": "m", "lectura": "l", "trades": [proposal()]}),
+    )
     events = ask(state, client)
     assert "QQQ" in events[1]
     assert ask(state, client) == []
@@ -360,7 +473,7 @@ def test_asks_once_per_close_and_writes_the_plan_down(ask):
 
 def test_doing_nothing_is_an_answer(ask):
     state = state_with_trader()
-    assert ask(state, Client({"lectura": "nada claro", "trades": []})) == []
+    assert ask(state, Client({"mercado": "m", "lectura": "nada claro", "trades": []})) == []
     assert "nada claro" in trader.summary(state.trader)
 
 
@@ -384,6 +497,54 @@ def test_does_not_pay_for_an_answer_it_cannot_use(ask, reason):
         state.braked = True
     assert ask(state, client) == []
     assert not client.asked
+
+
+def closed_one(state) -> dict:
+    account = state.trader
+    account["orders"] = trader.check({"trades": [proposal()]}, account, market(), DAY, 4)[0]
+    account["orders"][0]["from"] = NEXT.isoformat()
+    play(state, (100, 101, 94, 95))
+    return account["closed"][0]
+
+
+def test_reviews_each_closed_trade_once_and_keeps_it_from_the_model(ask):
+    state = state_with_trader()
+    trade = closed_one(state)
+    lesson = {"numero": 0, "causa": trader.CAUSES[2], "leccion": "entró tarde"}
+    client = Client({"revisiones": [lesson]})
+    events = trader.review(state, client, NIGHT, None, lambda: None)
+    assert "entró tarde" in events[0]
+    assert trader.review(state, client, NIGHT, None, lambda: None) == []
+    assert len(client.asked) == 1
+    assert trade["lesson"] == "entró tarde"
+    assert "entró tarde" in trader.lessons(state.trader)
+    assert "Estrategia lider: 0 ganados de 1" in trader.summary(state.trader)
+    prompt = trader.build_prompt(state.trader, market(), DAY, 4)
+    assert "entró tarde" not in prompt
+    assert json.loads(prompt.split("\n\n", 1)[1])["resultados"]["lider"]["cerrados"] == 1
+
+
+def test_a_review_that_fails_is_tried_again(ask):
+    state = state_with_trader()
+    trade = closed_one(state)
+    with pytest.raises(PlanError):
+        trader.review(state, Client({}, "refusal"), NIGHT, None, lambda: None)
+    assert "lesson" not in trade
+    assert state.trader["spent"]["2026-12"] > 0
+
+
+def test_the_account_of_before_still_works(ask):
+    """The one already running has a trade without strategy, trail nor first stop."""
+    state = state_with_trader()
+    state.trader["orders"] = [order()]
+    play(state, (100, 101, 99, 100))
+    del state.trader["open"][0]["first_stop"], state.trader["open"][0]["top"]
+    assert "Sale en 95.00" in trader.summary(state.trader)
+    ask(state, Client({"mercado": "m", "lectura": "l", "trades": []}))
+    later = {NEXT: (100, 101, 99, 100), NEXT + timedelta(days=1): (99, 100, 90, 91)}
+    bets.session(state, NEXT, NEXT + timedelta(days=1), {"QQQ": later})
+    assert trader.review(state, Client({}), NIGHT, None, lambda: None) == []
+    assert "QQQ, 2026-12-24" in trader.summary(state.trader)
 
 
 def test_stops_asking_at_the_monthly_limit(ask):

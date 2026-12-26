@@ -60,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     if state.trader:
         print()
         print(trader.summary(state.trader))
+        if args.command == "detalle":
+            print(trader.lessons(state.trader))
     if practiced:
         print()
         print(practice_summary(practiced, state))

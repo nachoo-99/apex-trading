@@ -1,8 +1,9 @@
 """``python -m cerebro.trader clave | prender | pensar | apagar``: a model that proposes trades.
 
 After each close, Claude reads the prices behind the charts of a fixed list of shares
-and funds. It answers with trades or with nothing. ``bets.py`` decides what is allowed
-and moves the simulated money; the model never touches a trade that is already open.
+and funds. It answers with trades or with nothing. ``playbook.py`` has the strategies it
+may use, and ``bets.py`` the limits and the simulated money. The model never touches a
+trade that is already open. Once closed, it reviews it for people to read.
 
 There is no backtest on purpose: the model may know what old prices did next.
 """
@@ -17,7 +18,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cerebro import bets, engine
+from cerebro import bets, engine, playbook
 from cerebro.model import PlanError, ask, closed, connect, cost, read_answer, safe
 from cerebro.prices import NEW_YORK, alpaca_fetch, daily_bars
 
@@ -28,6 +29,7 @@ MONTHLY_LIMIT = 10.0  # dollars; past it nobody is asked until next month
 HISTORY = timedelta(days=400)
 OPENING = (9, 30)
 # Fixed before starting. Bitcoin, SPY, IEF and GLD are already in the account.
+REFERENCES = {"SPY": "bolsa de EE. UU.", "IEF": "bonos del Tesoro", "GLD": "oro", "IBIT": "Bitcoin"}
 UNIVERSE = {
     "QQQ": "tecnológicas grandes",
     "IWM": "empresas chicas de EE. UU.",
@@ -74,13 +76,23 @@ fondos, los mismos datos que dibujan un gráfico, y decidís si hay algo para co
 Cómo funciona:
 - Solo se compra, a la apertura siguiente. No hay ventas en corto ni plata prestada.
 - Cada trade usa {bets.SIZE:.1%} de la cuenta. Comprar y vender cuesta cerca de 0,2% en total.
-- Antes de entrar fijás "stop" (precio al que se vende perdiendo), "objetivo" (precio al que se \
-vende ganando) y "ruedas" (plazo máximo, de {bets.SESSIONS[0]} a {bets.SESSIONS[1]}). Después no \
-se pueden cambiar.
-- El stop va entre {bets.STOP_RANGE[0]:.0%} y {bets.STOP_RANGE[1]:.0%} por debajo del precio. El \
-objetivo tiene que estar por lo menos tan lejos como el stop. Si un día toca los dos, cuenta el \
-stop.
+- Antes de entrar fijás el "stop", el precio al que se vende perdiendo: entre \
+{bets.STOP_RANGE[0]:.0%} y {bets.STOP_RANGE[1]:.0%} por debajo del precio. Después no se cambia.
+- En las estrategias de tendencia no hay objetivo: la salida sube sola detrás del cierre más alto, \
+a {playbook.TRAIL_RANGES} movimientos diarios (o a la distancia del stop, si es mayor), hasta \
+{playbook.TREND_SESSIONS} ruedas. La idea es perder poco cuando falla y dejar correr lo que \
+funciona. Ahí "objetivo" y "ruedas" van en null.
+- En las otras fijás "objetivo" (precio al que se vende ganando) y "ruedas" (plazo máximo). Si un \
+día toca el stop y el objetivo, cuenta el stop.
 - Hasta {bets.NEW_PER_DAY} trades nuevos por día.
+
+Primero mirá el mercado entero ("panorama") y después cada nombre. Solo podés usar estas \
+estrategias, y el código rechaza el trade que no cumple la suya:
+{playbook.manual()}
+
+"resultados" dice cómo le fue a cada una en esta cuenta, contra la lista. Con pocos trades es casi \
+todo suerte: no la descartes ni la prefieras por dos o tres. En las de tendencia es normal errar \
+más veces de las que se acierta, si lo que se gana al acertar es bastante más grande.
 
 Te miden así: cada trade contra haber tenido toda la lista en partes iguales esos mismos días, ya \
 descontados los costos. Subir junto con el mercado no suma.
@@ -94,23 +106,26 @@ el ruido normal se toca solo.
 - Usá solo los datos que recibís. No uses lo que recuerdes de esas fechas ni inventes noticias.
 
 Escribí en español rioplatense, claro, para alguien que no es especialista, una o dos oraciones \
-por campo. "lectura" cuenta qué ves en general y, si no proponés nada, por qué. "motivo" es la \
+por campo. "mercado" dice cómo está el mercado y qué estrategias le van. "lectura" cuenta qué \
+ves en los nombres y, si no proponés nada, por qué. "motivo" es la \
 ventaja que ves y "se_equivoca_si" lo que mostraría que estabas equivocado."""
 
 
 def schema() -> dict[str, Any]:
     text = {"type": "string"}
+    empty = {"type": "null"}
     trade = closed(
         {
             "simbolo": {"type": "string", "enum": list(UNIVERSE)},
+            "estrategia": {"type": "string", "enum": list(playbook.STRATEGIES)},
             "motivo": text,
             "se_equivoca_si": text,
             "stop": {"type": "number"},
-            "objetivo": {"type": "number"},
-            "ruedas": {"type": "integer"},
+            "objetivo": {"anyOf": [{"type": "number"}, empty]},
+            "ruedas": {"anyOf": [{"type": "integer"}, empty]},
         }
     )
-    return closed({"lectura": text, "trades": {"type": "array", "items": trade}})
+    return closed({"mercado": text, "lectura": text, "trades": {"type": "array", "items": trade}})
 
 
 # --- What the model sees ---------------------------------------------------------
@@ -122,18 +137,12 @@ def chart(name: str, days: dict[date, dict[str, float]]) -> dict[str, Any]:
     bars = [days[d] for d in dates]
     closes = [b["c"] for b in bars]
     last = closes[-1]
-    ranges = [
-        max(b["h"], before) - min(b["l"], before)
-        for b, before in zip(bars[-14:], closes[-15:-1], strict=True)
-    ]
-    moves = [b - a for a, b in zip(closes[-15:-1], closes[-14:], strict=True)]
-    up, down = sum(m for m in moves if m > 0), -sum(m for m in moves if m < 0)
     volume = statistics.fmean(b["v"] for b in bars[-50:])
     return {
         "nombre": name,
         "precio": _short(last),
-        "movimiento_diario": f"{statistics.fmean(ranges) / last:.1%}",
-        "rsi_14": round(100 * up / (up + down)) if up + down else 50,
+        "movimiento_diario": f"{playbook.daily_range(bars):.1%}",
+        "rsi_14": round(playbook.rsi(closes)),
         "contra_promedio": {
             str(n): f"{last / statistics.fmean(closes[-n:]) - 1:+.1%}"
             for n in (20, 50, 200)
@@ -154,16 +163,29 @@ def _short(price: float) -> float:
 
 
 def build_prompt(trader: dict[str, Any], bars: dict[str, Any], day: date, free: int) -> str:
+    whole = {s: days for s, days in bars.items() if _complete(days, day)}
+    found = playbook.measures(whole, [s for s in whole if s in UNIVERSE])
+    results = playbook.results(trader)
     data = {
         "ultimo_cierre": day.isoformat(),
         "lugares_libres": free,
         "abiertos": [
-            {"simbolo": t["symbol"], "motivo": t["reason"]}
+            {"simbolo": t["symbol"], "estrategia": t.get("strategy"), "motivo": t["reason"]}
             for t in trader["open"] + trader["orders"]
         ],
-        "mercado": {
-            s: chart(UNIVERSE[s], days) for s, days in bars.items() if _complete(days, day)
+        "panorama": playbook.overview(found, playbook.paused(trader)),
+        "resultados": {
+            name: {
+                "cerrados": r["count"],
+                "ganados": r["won"],
+                "promedio_al_acertar": f"{r['when_right']:+.1%}",
+                "promedio_al_errar": f"{r['when_wrong']:+.1%}",
+                "contra_la_lista_por_trade": f"{r['extra']:+.1%}",
+                "en_pausa": r["paused"],
+            }
+            for name, r in results.items()
         },
+        "lista": {s: chart(UNIVERSE[s], days) for s, days in whole.items() if s in UNIVERSE},
     }
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return "Decidí si hay trades para mañana con estos datos. El volumen está comparado con su " + (
@@ -185,27 +207,33 @@ def check(
     orders: list[dict[str, Any]] = []
     refused = []
     taken = {t["symbol"] for t in trader["open"] + trader["orders"]}
+    whole = {s: days for s, days in bars.items() if _complete(days, day)}
+    found = playbook.measures(whole, [s for s in whole if s in UNIVERSE])
+    state, resting = playbook.market(found), playbook.paused(trader)
     for given in answer["trades"]:
         symbol = given["simbolo"]
-        days = bars.get(symbol, {})
-        if symbol not in UNIVERSE or not _complete(days, day):
+        if symbol not in UNIVERSE or symbol not in whole:
             refused.append(f"{symbol}: no hay precios completos")
             continue
-        price = days[day]["c"]
+        price = whole[symbol][day]["c"]
         order = {
             "symbol": symbol,
+            "strategy": given["estrategia"],
+            "market": state,
+            "rules": bets.VERSION,
             "reason": safe(given["motivo"]),
             "wrong_if": safe(given["se_equivoca_si"]),
             "stop": float(given["stop"]),
-            "target": float(given["objetivo"]),
-            "max_sessions": int(given["ruedas"]),
+            "target": given["objetivo"],
+            "max_sessions": given["ruedas"],
             "last": price,
         }
-        reason = bets.problem(order, price)
+        reason = playbook.objection(order, found[symbol], state, resting)
+        if reason is None:
+            order |= playbook.exits(order, found[symbol])
+            reason = bets.problem(order, price)
         if symbol in taken:
             reason = "ya está abierto"
-        elif not bets.SESSIONS[0] <= order["max_sessions"] <= bets.SESSIONS[1]:
-            reason = f"el plazo es de {order['max_sessions']} ruedas"
         elif not order["reason"]:
             reason = "no dice el motivo"
         elif len(orders) >= min(free, bets.NEW_PER_DAY):
@@ -256,17 +284,16 @@ def think(
     free = bets.MAX_OPEN - len(trader["open"]) - len(trader["orders"])
     if trader["decided"] == state.last_day or free <= 0:
         return []
-    month = now.strftime("%Y-%m")
-    spent = trader["spent"].get(month, 0.0)
-    if spent >= MONTHLY_LIMIT:
-        raise PlanError(f"ya se gastaron USD {spent:.2f} este mes (tope: {MONTHLY_LIMIT:.0f})")
+    check_budget(trader, now)
     day = date.fromisoformat(state.last_day)
-    bars = daily_bars(list(UNIVERSE), day - HISTORY, now, fetch)
+    bars = daily_bars([*UNIVERSE, *REFERENCES], day - HISTORY, now, fetch)
     newest = max((d for days in bars.values() for d in days), default=None)
     if newest != day:
         raise PlanError(f"la cuenta está al {day} y los precios al {newest}")
+    if not _complete(bars[playbook.STOCKS], day):
+        raise PlanError(f"faltan precios de {playbook.STOCKS}")
     response = ask(client, SYSTEM, schema(), build_prompt(trader, bars, day, free), effort="medium")
-    trader["spent"][month] = spent + cost(response)
+    pay(trader, now, response)
     save()  # it was spent even if the answer is rejected below
     answer = read_answer(response)
     orders, refused = check(answer, trader, bars, day, free)
@@ -277,6 +304,7 @@ def think(
         "day": state.last_day,
         "written": now.isoformat(),
         "model": response.model,
+        "market": safe(answer["mercado"]),
         "reading": safe(answer["lectura"]),
         "orders": [o["symbol"] for o in orders],
         "refused": refused,
@@ -285,12 +313,116 @@ def think(
     if not orders:
         return []
     plans = [
-        f"{o['symbol']}: {o['reason']} Sale en {o['stop']:,.2f} si pierde o en "
-        f"{o['target']:,.2f} si gana, en {o['max_sessions']} ruedas como máximo. "
+        f"{o['symbol']} ({o['strategy']}): {o['reason']} {bets.exit_plan(o)} "
         f"Se equivoca si: {o['wrong_if']}"
         for o in orders
     ]
     return ["La IA quiere comprar a la próxima apertura:", *plans]
+
+
+def check_budget(trader: dict[str, Any], now: datetime) -> None:
+    spent = trader["spent"].get(now.strftime("%Y-%m"), 0.0)
+    if spent >= MONTHLY_LIMIT:
+        raise PlanError(f"ya se gastaron USD {spent:.2f} este mes (tope: {MONTHLY_LIMIT:.0f})")
+
+
+def pay(trader: dict[str, Any], now: datetime, response: Any) -> None:
+    month = now.strftime("%Y-%m")
+    trader["spent"][month] = trader["spent"].get(month, 0.0) + cost(response)
+
+
+# --- Review of closed trades ------------------------------------------------------
+
+CAUSES = [
+    "la idea funcionó",
+    "ganó por otra cosa",
+    "la idea falló",
+    "la idea era razonable y no se dio",
+]
+REVIEW = """\
+Revisás trades simulados que ya cerraron. Cada uno trae la estrategia, lo que se escribió antes de \
+entrar, los precios desde diez ruedas antes hasta la salida y cuánto dio la lista entera en esos \
+días. Decí con franqueza qué pasó, sin adivinar noticias: usá solo estos datos. "causa" es la que \
+mejor lo describe. "leccion" es una o dos oraciones en español rioplatense, claras para alguien \
+que no es especialista: qué se vio en los precios y qué convendría mirar la próxima vez. Si fue \
+suerte, buena o mala, decilo. Devolvé una revisión por trade, con su mismo "numero"."""
+
+
+def review(
+    state: engine.State,
+    client: Any,
+    now: datetime,
+    fetch: Callable[[str], dict[str, Any]],
+    save: Callable[[], None],
+) -> list[str]:
+    """Write down what each closed trade taught. It is for people and the review at 100
+    trades: the model that decides never reads it, because one trade is mostly luck."""
+    trader = state.trader
+    pending = [t for t in bets.of_this_version(trader) if "lesson" not in t] if trader else []
+    if trader is None or not pending:
+        return []
+    check_budget(trader, now)
+    since = date.fromisoformat(min(t["day"] for t in pending)) - timedelta(days=20)
+    bars = daily_bars(sorted({t["symbol"] for t in pending}), since, now, fetch)
+    told = [_told(i, t, bars[t["symbol"]]) for i, t in enumerate(pending)]
+    text = {"type": "string"}
+    item = closed(
+        {"numero": {"type": "integer"}, "causa": text | {"enum": CAUSES}, "leccion": text}
+    )
+    answers = closed({"revisiones": {"type": "array", "items": item}})
+    prompt = json.dumps(told, ensure_ascii=False, separators=(",", ":"))
+    response = ask(client, REVIEW, answers, prompt, effort="low")
+    pay(trader, now, response)
+    save()
+    given = {r["numero"]: r for r in read_answer(response)["revisiones"]}
+    events = []
+    for i, trade in enumerate(pending):
+        if i in given:
+            trade["cause"], trade["lesson"] = given[i]["causa"], safe(given[i]["leccion"])
+            events.append(
+                f"Revisión de {trade['symbol']} ({trade['strategy']}, {trade['gain']:+.1%}): "
+                f"{trade['cause']}. {trade['lesson']}"
+            )
+    return events
+
+
+def _told(number: int, trade: dict[str, Any], days: dict[date, dict[str, float]]) -> dict[str, Any]:
+    first, last = date.fromisoformat(trade["day"]), date.fromisoformat(trade["closed"])
+    before = [d for d in sorted(days) if d < first][-10:]
+    during = [d for d in sorted(days) if first <= d <= last]
+    return {
+        "numero": number,
+        "simbolo": trade["symbol"],
+        "estrategia": f"{trade['strategy']}: {playbook.STRATEGIES[trade['strategy']].when}",
+        "mercado_al_entrar": trade["market"],
+        "motivo": trade["reason"],
+        "se_equivoca_si": trade["wrong_if"],
+        "entrada": [trade["day"], _short(trade["entry"])],
+        "stop_inicial": _short(trade["first_stop"]),
+        "salida": [trade["closed"], _short(trade["price"]), trade["why"]],
+        "resultado": f"{trade['gain']:+.1%}",
+        "la_lista_en_esos_dias": f"{trade['list']:+.1%}",
+        "dias_apertura_max_min_cierre": [
+            [d.strftime("%m-%d"), *(_short(days[d][k]) for k in "ohlc")] for d in before + during
+        ],
+    }
+
+
+def lessons(trader: dict[str, Any]) -> str:
+    """Every review, for people."""
+    reviewed = [t for t in trader["closed"] if t.get("lesson")]
+    if not reviewed:
+        return "Todavía no hay trades de la IA revisados."
+    return "\n".join(
+        [
+            "Lo que dejó cada trade de la IA:",
+            *(
+                f"  {t['closed']} {t['symbol']} ({t['strategy']}), {t['gain']:+.1%}: "
+                f"{t['cause']}. {t['lesson']}"
+                for t in reviewed
+            ),
+        ]
+    )
 
 
 def summary(trader: dict[str, Any]) -> str:
@@ -303,22 +435,36 @@ def summary(trader: dict[str, Any]) -> str:
     ]
     if trader["stopped"]:
         lines.append(f"  APAGADA: {trader['stopped']}.")
+    for name, r in playbook.results(trader).items():
+        if r["count"]:
+            lines.append(
+                f"  Estrategia {name}: {r['won']} ganados de {r['count']}. Al acertar "
+                f"{r['when_right']:+.1%}, al errar {r['when_wrong']:+.1%}. Contra la lista "
+                f"{r['extra']:+.1%} por trade. USD {r['dollars']:+,.2f}"
+                + (". EN PAUSA" if r["paused"] else "")
+            )
     for t in trader["open"]:
         lines.append(
-            f"  Abierto: {t['symbol']} desde el {t['day']}, {t['value'] / t['paid'] - 1:+.1%}. "
-            f"Sale en {t['stop']:,.2f} o {t['target']:,.2f}. {t['reason']}"
+            f"  Abierto: {t['symbol']}{_named(t)} desde el {t['day']}, "
+            f"{t['value'] / t['paid'] - 1:+.1%}. {bets.exit_plan(t)} {t['reason']}"
         )
     for t in trader["orders"]:
-        lines.append(f"  Compra a la próxima apertura: {t['symbol']}. {t['reason']}")
+        lines.append(f"  Compra a la próxima apertura: {t['symbol']}{_named(t)}. {t['reason']}")
     for t in closed_trades[-5:]:
         lines.append(
-            f"  Cerrado: {t['symbol']}, {t['day']} a {t['closed']}, {t['gain']:+.1%} "
+            f"  Cerrado: {t['symbol']}{_named(t)}, {t['day']} a {t['closed']}, {t['gain']:+.1%} "
             f"(la lista, {t['list']:+.1%}): {t['why']}"
         )
     if trader["notes"]:
         note = trader["notes"][-1]
-        lines.append(f"  Lo que vio el {note['day']}: {note['reading']}")
+        seen = " ".join(filter(None, [note.get("market"), note["reading"]]))
+        lines.append(f"  Lo que vio el {note['day']}: {seen}")
     return "\n".join(lines)
+
+
+def _named(trade: dict[str, Any]) -> str:
+    """Trades from before the strategies have none."""
+    return f" ({trade['strategy']})" if trade.get("strategy") else ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,6 +514,12 @@ def main(argv: list[str] | None = None) -> int:
         reason = exc if known else type(exc).__name__
         notify(env, f"Cerebro (simulación): hoy la IA no propuso trades: {reason}")
         return 1
+    try:
+        events += review(state, client, datetime.now(UTC), fetch, lambda: save(args.state, state))
+        save(args.state, state)
+    except Exception as exc:
+        # It tries again next time. The trades were already decided and saved.
+        print(f"ERROR al revisar trades cerrados: {type(exc).__name__}", file=sys.stderr)
     if events:
         print("\n".join(events))
         notify(env, "Cerebro (simulación): " + "\n".join(events))
