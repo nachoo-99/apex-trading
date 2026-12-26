@@ -10,6 +10,7 @@
 #   sudo bash scripts/cerebro.sh estado     how it is doing
 #   sudo bash scripts/cerebro.sh detalle    the same, and what each rule asks for
 #   sudo bash scripts/cerebro.sh rearmar    invest again after the brake
+#   sudo bash scripts/cerebro.sh riesgo arriesgado|normal   how much Bitcoin it may hold
 #   sudo bash scripts/cerebro.sh quitar     stop it, keeping its history
 #
 # It doesn't touch the bot's containers, database or settings: it only uses the keys
@@ -34,7 +35,7 @@ cerebro() {
     mkdir -p "$(dirname "$STATE")"
     # One at a time: re-arming must not overlap the daily run.
     PYTHONDONTWRITEBYTECODE=1 flock "$(dirname "$STATE")/lock" \
-        python3 -m cerebro "$1" --state "$STATE" --env "$ENV_FILE"
+        python3 -m cerebro "$@" --state "$STATE" --env "$ENV_FILE"
 }
 trader() {
     # The same lock: both write the account.
@@ -123,9 +124,10 @@ LINES
         rm -f "$COMPANIES_CRON"
         ;;
     correr | operar | estado | detalle | rearmar) cerebro "$1" ;;
+    riesgo) cerebro "$@" ;;
     quitar)
         rm -f "$CRON" "$PRACTICE_CRON" "$TRADER_CRON" "$COMPANIES_CRON"
         echo "Apagado. La historia queda en $STATE."
         ;;
-    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|ia|ia-apagar|empresas|empresas-apagar|estado|detalle|rearmar|quitar" ;;
+    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|ia|ia-apagar|empresas|empresas-apagar|estado|detalle|rearmar|riesgo|quitar" ;;
 esac

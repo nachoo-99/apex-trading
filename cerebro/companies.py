@@ -26,6 +26,7 @@ COUNT = 6
 SIZE = 0.02  # of the account, for each company
 # The rules keep at least 13.5% of what they manage in shares, 12.15% of the account
 # while the model that trades is on. So a change of trend never sells a company.
+# At the riskier level it is 10.8%: still inside MIN_CHANGE, so they stay too.
 SHARE = COUNT * SIZE
 MAX_SIZE = 0.04  # one that grows past it is trimmed at the next review
 PER_SECTOR = 2

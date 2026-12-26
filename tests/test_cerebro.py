@@ -370,3 +370,44 @@ def test_rearm_is_refused_when_the_brake_is_off(daily_run):
     run()
     with pytest.raises(SystemExit):
         run("rearmar")
+
+
+def test_the_risky_level_has_twice_the_bitcoin_and_the_same_rest():
+    normal, risky = engine.LEVELS[engine.NORMAL], engine.LEVELS[engine.RISKY]
+    assert risky[engine.CRYPTO] == 2 * normal[engine.CRYPTO]
+    assert sum(risky.values()) == pytest.approx(1)
+    rest = [risky[s] / normal[s] for s in normal if s != engine.CRYPTO]
+    assert rest == pytest.approx([rest[0]] * 3)
+
+
+def test_changing_the_level_keeps_the_account():
+    prices = [100 + i * 0.1 for i in range(engine.HISTORY_DAYS + 3)]
+    closes = closes_from(**dict.fromkeys(engine.WEIGHTS, prices))
+    days = sorted(closes)
+    state = new_state(days[-4], 10_000)
+    advance(state, {d: closes[d] for d in days[:-2]})
+    before, history = state.equity, len(state.days)
+    assert state.values[engine.CRYPTO] / state.equity == pytest.approx(0.10, abs=0.001)
+    engine.set_level(state, engine.RISKY)
+    assert (state.equity, len(state.days)) == (before, history)
+    advance(state, closes)
+    assert state.values[engine.CRYPTO] / state.equity == pytest.approx(0.20, abs=0.001)
+    assert state.level_changes == [{"day": days[-3].isoformat(), "level": engine.RISKY}]
+    engine.set_level(state, engine.RISKY)
+    assert len(state.level_changes) == 1
+
+
+def test_an_account_saved_before_the_levels_stays_the_same():
+    old = new_state(date(2026, 12, 24), 10_000).to_dict()
+    del old["level"], old["level_changes"]
+    assert engine.State.from_dict(old).level == engine.NORMAL
+
+
+def test_the_command_changes_both_accounts(tmp_path, capsys):
+    path = tmp_path / "estado.json"
+    for name in ("estado.json", "practica.json"):
+        cli.save(tmp_path / name, new_state(date(2026, 12, 24), 10_000))
+    assert cli.main(["riesgo", "arriesgado", "--state", str(path)]) == 0
+    assert cli.load(path).level == cli.load(tmp_path / "practica.json").level == engine.RISKY
+    cli.main(["estado", "--state", str(path)])
+    assert "Nivel de riesgo: arriesgado" in capsys.readouterr().out

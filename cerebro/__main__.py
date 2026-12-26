@@ -1,4 +1,4 @@
-"""``python3 -m cerebro correr | practica | operar | estado | detalle | rearmar``.
+"""``python3 -m cerebro correr | practica | operar | estado | detalle | rearmar | riesgo``.
 
 Only the standard library is used.
 """
@@ -19,12 +19,13 @@ from cerebro import chooser, engine, practice, trader
 from cerebro.prices import alpaca_fetch, daily_closes
 
 INITIAL_AMOUNT = 10_000.0
-COMMANDS = ["correr", "practica", "operar", "estado", "detalle", "rearmar"]
+COMMANDS = ["correr", "practica", "operar", "estado", "detalle", "rearmar", "riesgo"]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cerebro", description="Reglas diarias, sin plata real.")
     parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("level", nargs="?", choices=list(engine.LEVELS), help="para riesgo")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/apex-cerebro/estado.json"))
     parser.add_argument("--env", type=Path, default=Path(".env"), help="claves del bot")
     args = parser.parse_args(argv)
@@ -39,21 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     state = load(args.state)
     if state is None:
         sys.exit("Todavía no arrancó.")
+    accounts = {args.state: state, practice_path: practiced}
+    if args.command == "riesgo":
+        return change_level(args.level, accounts)
     if args.command == "rearmar":
-        braked = [
-            (path, account)
-            for path, account in ((args.state, state), (practice_path, practiced))
-            if account and account.braked
-        ]
-        if not braked:
-            sys.exit("El freno no está activado: no hay nada para rearmar.")
-        for path, account in braked:
-            engine.rearm(account)
-            save(path, account)
-            print("Freno rearmado. Al próximo cierre vuelve a invertir.")
-            limit, equity = engine.BRAKE_DRAWDOWN, account.equity
-            print(f"El {limit:.0%} se cuenta de nuevo desde USD {equity:,.2f}.")
-        return 0
+        return rearm(accounts)
     print(summary(state))
     if args.command == "detalle":
         print(detail(state))
@@ -68,6 +59,31 @@ def main(argv: list[str] | None = None) -> int:
     if practiced:
         print()
         print(practice_summary(practiced, state))
+    return 0
+
+
+def rearm(accounts: dict[Path, engine.State | None]) -> int:
+    braked = [(path, account) for path, account in accounts.items() if account and account.braked]
+    if not braked:
+        sys.exit("El freno no está activado: no hay nada para rearmar.")
+    for path, account in braked:
+        engine.rearm(account)
+        save(path, account)
+        print("Freno rearmado. Al próximo cierre vuelve a invertir.")
+        limit, equity = engine.BRAKE_DRAWDOWN, account.equity
+        print(f"El {limit:.0%} se cuenta de nuevo desde USD {equity:,.2f}.")
+    return 0
+
+
+def change_level(level: str | None, accounts: dict[Path, engine.State | None]) -> int:
+    known = {path: account for path, account in accounts.items() if account}
+    if level is None:
+        now = next(iter(known.values())).level
+        sys.exit(f"Nivel actual: {now}. Se puede elegir: {', '.join(engine.LEVELS)}.")
+    for path, account in known.items():
+        engine.set_level(account, level)
+        save(path, account)
+    print(f"Nivel de riesgo: {level}. Se acomoda al próximo cierre.")
     return 0
 
 
@@ -133,6 +149,8 @@ def operate(path: Path, env: dict[str, str]) -> int:
         previous = broker.previous_session(day)
         if state is None:
             state = practice.start(previous, broker.account())
+            simulated = load(path.with_name("estado.json"))
+            state.level = simulated.level if simulated else engine.NORMAL
         fetch = alpaca_fetch(env["ALPACA_API_KEY"], env["ALPACA_API_SECRET"])
         closes = daily_closes(previous, datetime.now(UTC), fetch)
         events = practice.operate(broker, state, closes, previous, day)
@@ -198,6 +216,8 @@ def summary(state: engine.State) -> str:
         f"  Todo en la bolsa:  USD {stocks:,.2f} ({stocks / state.initial - 1:+.1%})",
         f"  Caída desde el máximo: {state.drawdown:.1%} "
         f"(achica desde cerca de 12%, límite {engine.BRAKE_DRAWDOWN:.0%})",
+        f"  Nivel de riesgo: {state.level}"
+        + (f", desde el {state.level_changes[-1]['day']}" if state.level_changes else ""),
         *(f"  {NAMES[s]:<9} {value / equity:>5.1%}" for s, value in state.values.items()),
     ]
     if state.trader:
