@@ -16,7 +16,7 @@ Le das un capital y decide solo cuánto tener en acciones, bonos, oro, Bitcoin y
 | --- | --- | --- |
 | Reparto | 50% | Una vez por mes: el tope de cada parte, o la mitad si está abajo de su promedio de 200 días |
 | Tendencia | 50% | Todos los días: el tope si vale más que hace 250 ruedas y nada si vale menos, entrando y saliendo en 25 pasos (Chan, *Algorithmic Trading*, Ejemplo 6.1) |
-| Activas | 0% | Se suman acá cuando una pase el backtesting ([BACKTEST.md](BACKTEST.md)) |
+| Activas | 0% | Se suman acá cuando una pase el backtesting ([BACKTEST.md](BACKTEST.md)). La excepción es la [IA](#trades-de-una-ia), que se mide en vivo y viene apagada |
 
 - **Mitad y mitad, fijo.** No se eligió por cuál ganó más: eso sería acomodar el pasado.
 - **Seguro sobre toda la cuenta** (Chan, capítulo 8): lo que piden las reglas se multiplica por `min(1; 4,83 × (30% − caída) / (1 − caída))`. Empieza a achicar cerca de 12% de caída desde el máximo. Al 30% vende lo que quede y no compra hasta que una persona lo rearme. El 4,83 es medio Kelly, medido solo con 2002 a 2012.
@@ -75,6 +75,41 @@ El primer día solo anota el punto de partida y compra al cierre siguiente. Desp
 Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó 30%, otro 30% deja la cuenta 51% abajo del máximo original.
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
+
+## Trades de una IA
+
+Una parte chica de la misma cuenta la opera un modelo, **solo en simulación**. Cada noche, Claude Opus 5.6 recibe los precios de 36 acciones y fondos (los mismos datos que dibujan un gráfico: un año por semana, los últimos 25 días completos, promedios, RSI y volumen) y propone hasta dos compras, o ninguna.
+
+```bash
+sudo bash scripts/cerebro.sh ia          # pide la clave de Anthropic y la prende
+sudo bash scripts/cerebro.sh ia-apagar   # cierra lo abierto a la próxima apertura
+```
+
+El modelo propone y el código decide qué se puede (`cerebro/bets.py`):
+
+| Límite | Valor |
+| --- | --- |
+| Parte de la cuenta | 10%. Las reglas de siempre manejan el otro 90% |
+| Cada trade | 2,5% de la cuenta, hasta 4 abiertos |
+| Antes de entrar deja escrito | motivo, qué lo haría equivocarse, salida con pérdida, salida con ganancia y plazo |
+| Salida con pérdida | entre 2% y 12% abajo. Un salto al abrir puede perder más |
+| Después de entrar | no se cambia nada |
+| Ventas en corto y deuda | no |
+| Costos | 0,10% al comprar y al vender, 0,20% si sale perdiendo |
+| Seguro de 30% | mira la cuenta entera: achica los trades nuevos y, si frena, cierra todo |
+| Pérdida total | si suma 2% de la cuenta, la IA se apaga sola y no se vuelve a prender |
+| Gasto en el modelo | deja de consultar a los USD 10 del mes |
+
+**No se probó con el pasado a propósito.** El modelo puede conocer lo que pasó después de esos precios. Solo vale lo que haga de acá en adelante, con una vara escrita antes de empezar. Se mira una sola vez, a los 100 trades cerrados, y sirve si cumple las dos:
+
+1. Por trade, le gana a tener toda la lista en partes iguales esos mismos días (estadístico t de 2 o más).
+2. Lo que ganó en dólares paga lo que costó el modelo.
+
+Cambiar la lista, las instrucciones o el modelo reinicia la cuenta. `estado` muestra cada trade, el resultado y cuántos van.
+
+**Lo que cuesta.** Cerca de USD 0,20 por consulta, estimado sin medir: USD 4 a 5 por mes. Con USD 10.000 de cuenta, la IA maneja USD 1.000, así que tiene que ganar 5% a 6% por año solo para pagarse. La clave se paga aparte de una suscripción a Claude y queda en `.env` como `CEREBRO_ANTHROPIC_API_KEY`. No la pongas como `ANTHROPIC_API_KEY`: esa la lee el bot. Anthropic guarda lo que recibe durante 30 días: son precios públicos y los trades simulados.
+
+La cuenta de práctica de Alpaca no hace estos trades.
 
 ## Cuenta de práctica de Alpaca
 

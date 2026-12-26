@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import urllib.parse
 import urllib.request
@@ -25,17 +24,13 @@ from typing import TYPE_CHECKING, Any
 
 from cerebro import engine
 from cerebro.__main__ import notify, read_env, write_json
+from cerebro.model import PlanError, ask, clean, closed, connect, cost, read_answer, safe
 from cerebro.prices import NEW_YORK, alpaca_fetch, daily_closes
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 INITIAL_AMOUNT = 10_000.0
-# Not ANTHROPIC_API_KEY: the bot reads that one from the same .env and would
-# start asking a model about every entry (ai_research/signal_filter.py).
-KEY_NAME = "CEREBRO_ANTHROPIC_API_KEY"
-MODEL = "claude-opus-5-6"
-PRICE_IN, PRICE_OUT = 4e-6, 20e-6  # dollars per token
 MONTHLY_LIMIT = 10.0  # dollars; past it the last plan expires and the rule decides alone
 
 NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
@@ -79,10 +74,6 @@ está pasando, "plan" qué buscás en las próximas semanas, "puede_salir_mal" e
 plan y "revisar_si" qué hechos concretos te harían cambiarlo. Una o dos oraciones cada uno."""
 
 
-class PlanError(Exception):
-    """There is no usable plan today. The previous one stays until it expires."""
-
-
 # --- News --------------------------------------------------------------------
 
 
@@ -105,15 +96,15 @@ def read_news(
     while len(found) < MAX_NEWS:
         page = fetch(NEWS_URL + "?" + urllib.parse.urlencode(query))
         for item in page.get("news") or []:
-            title = _clean(item.get("headline"), 250)
+            title = clean(item.get("headline"), 250)
             if title:
                 found.setdefault(
                     title.lower(),
                     {
                         "fecha": str(item.get("created_at", ""))[:16],
-                        "fuente": _clean(item.get("source"), 40),
+                        "fuente": clean(item.get("source"), 40),
                         "titulo": title,
-                        "resumen": _clean(item.get("summary"), 400),
+                        "resumen": clean(item.get("summary"), 400),
                         "url": str(item.get("url") or ""),
                     },
                 )
@@ -138,16 +129,12 @@ def _fed_news(xml: bytes, since: datetime, now: datetime) -> list[dict[str, str]
                 {
                     "fecha": published.astimezone(UTC).strftime("%Y-%m-%dT%H:%M"),
                     "fuente": "Reserva Federal",
-                    "titulo": _clean(item.findtext("title"), 250),
+                    "titulo": clean(item.findtext("title"), 250),
                     "resumen": "",
                     "url": item.findtext("link", "").strip(),
                 }
             )
     return news
-
-
-def _clean(text: Any, limit: int) -> str:
-    return " ".join(re.sub(r"<[^>]+>", " ", str(text or "")).split())[:limit]
 
 
 def fetch_fed() -> bytes:
@@ -177,14 +164,6 @@ def market_now(closes: engine.Closes, day: date) -> dict[str, dict[str, Any]]:
 
 
 def schema() -> dict[str, Any]:
-    def closed(properties: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        }
-
     text = {"type": "string"}
     part = closed(
         {
@@ -203,29 +182,6 @@ def schema() -> dict[str, Any]:
             "revisar_si": text,
         }
     )
-
-
-def ask(client: Any, prompt: str) -> Any:
-    return client.beta.messages.create(
-        model=MODEL,
-        max_tokens=16000,
-        system=SYSTEM,
-        output_config={
-            "effort": "high",
-            "format": {"type": "json_schema", "schema": schema()},
-        },
-        # If a safety filter declines by mistake, another model answers.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-
-def read_answer(response: Any) -> dict[str, Any]:
-    texts = [block.text for block in response.content if block.type == "text"]
-    if response.stop_reason != "end_turn" or not texts:
-        raise PlanError(f"el modelo no dio un plan ({response.stop_reason})")
-    return dict(json.loads(texts[-1]))
 
 
 def build_prompt(
@@ -261,17 +217,12 @@ def check(
         before = (previous or {}).get("partes", {}).get(name, {})
         if not cited and part["sigue_del_plan_anterior"] and before.get("postura") == stance:
             cited = before["noticias"]
-        reason = _safe(part["motivo"])
+        reason = safe(part["motivo"])
         if stance != "normal" and not cited:
             stance, reason = "normal", "No citó ninguna noticia que lo respalde."
         parts[name] = {"postura": stance, "motivo": reason, "noticias": cited}
-    texts = {k: _safe(answer[k]) for k in ("lectura", "plan", "puede_salir_mal", "revisar_si")}
+    texts = {k: safe(answer[k]) for k in ("lectura", "plan", "puede_salir_mal", "revisar_si")}
     return texts | {"partes": parts}
-
-
-def _safe(text: str) -> str:
-    """Model text reaches Telegram: no links that a headline could have planted."""
-    return re.sub(r"(https?://|www\.)\S+", "[enlace]", _clean(text, 400))
 
 
 def first_day(now: datetime) -> date:
@@ -373,11 +324,8 @@ def make_plan(
     day = date.fromisoformat(saved["con"]["last_day"])
     today = now.astimezone(NEW_YORK).date()
     prompt = build_prompt(today, market_now(closes, day), news, previous)
-    response = ask(client, prompt)
-    usage = response.usage
-    saved["gasto"][month] = (
-        spent + usage.input_tokens * PRICE_IN + usage.output_tokens * PRICE_OUT
-    )
+    response = ask(client, SYSTEM, schema(), prompt, effort="high")
+    saved["gasto"][month] = spent + cost(response)
     write_json(path, saved)  # it was spent even if the answer is rejected below
     answer = read_answer(response)
     return {
@@ -439,18 +387,9 @@ def main(argv: list[str] | None = None) -> int:
         print(summary(json.loads(args.state.read_text(encoding="utf-8"))))
         return 0
 
-    import anthropic  # noqa: PLC0415  # only installed for this command
-
     env = read_env(args.env)
-    if not env.get(KEY_NAME):
-        sys.exit(f"Falta {KEY_NAME} en {args.env}")
-    client = anthropic.Anthropic(api_key=env[KEY_NAME])
-    if args.command == "clave":  # asking about the model is free
-        try:
-            client.models.retrieve(MODEL)
-        except anthropic.APIError as exc:
-            sys.exit(f"Anthropic no aceptó la clave: {type(exc).__name__}")
-        print("Anthropic aceptó la clave.")
+    client = connect(env, check=args.command == "clave")
+    if args.command == "clave":
         return 0
     return run(args.state, env, client, datetime.now(UTC))
 

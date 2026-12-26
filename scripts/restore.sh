@@ -51,6 +51,7 @@ docker cp -q "$data/models_store/." apex-trader:/app/models_store/
 if [ -f "$data/cerebro.json" ]; then
     install -D -m 600 "$data/cerebro.json" /var/lib/apex-cerebro/estado.json
     echo "Para volver a prender el cerebro: sudo bash $APEX_DIR/scripts/cerebro.sh instalar"
+    echo "Si la IA hacía trades, además: sudo bash $APEX_DIR/scripts/cerebro.sh ia"
 fi
 if [ -f "$data/practica.json" ]; then
     install -D -m 600 "$data/practica.json" /var/lib/apex-cerebro/practica.json

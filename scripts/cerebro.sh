@@ -3,21 +3,25 @@
 #
 #   sudo bash scripts/cerebro.sh instalar   run it now and twice a day from cron
 #   sudo bash scripts/cerebro.sh practica   also trade in Alpaca's paper account
+#   sudo bash scripts/cerebro.sh ia         let a model trade a small part (simulated)
+#   sudo bash scripts/cerebro.sh ia-apagar  stop it: closes its trades at the next opening
 #   sudo bash scripts/cerebro.sh estado     how it is doing
 #   sudo bash scripts/cerebro.sh detalle    the same, and what each rule asks for
 #   sudo bash scripts/cerebro.sh rearmar    invest again after the brake
 #   sudo bash scripts/cerebro.sh quitar     stop it, keeping its history
 #
-# It doesn't touch the bot's containers, database or settings: it only reads the
-# Alpaca and Telegram keys from the same .env.
+# It doesn't touch the bot's containers, database or settings: it only uses the keys
+# in the same .env, where ``ia`` adds the one for Anthropic.
 set -euo pipefail
 umask 077
 
 APEX_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CRON="${CEREBRO_CRON:-/etc/cron.d/apex-cerebro}"
 PRACTICE_CRON="$CRON-practica"
+TRADER_CRON="$CRON-ia"
 STATE="${CEREBRO_STATE:-/var/lib/apex-cerebro/estado.json}"
 ENV_FILE="${CEREBRO_ENV:-$APEX_DIR/.env}"
+VENV="${NOTICIAS_VENV:-/opt/apex-noticias-venv}"
 
 cd "$APEX_DIR"
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -28,6 +32,12 @@ cerebro() {
     PYTHONDONTWRITEBYTECODE=1 flock "$(dirname "$STATE")/lock" \
         python3 -m cerebro "$1" --state "$STATE" --env "$ENV_FILE"
 }
+trader() {
+    # The same lock: both write the account.
+    PYTHONDONTWRITEBYTECODE=1 flock "$(dirname "$STATE")/lock" \
+        "$VENV/bin/python" -m cerebro.trader "$1" --state "$STATE" --env "$ENV_FILE"
+}
+. scripts/modelo.sh
 
 case "${1:-}" in
     instalar)
@@ -57,10 +67,28 @@ LINES
         chmod 644 "$PRACTICE_CRON"
         echo "Listo. Opera ahí sola, cerca del cierre de cada rueda."
         ;;
+    ia)
+        [ -f "$CRON" ] || die "primero: sudo bash scripts/cerebro.sh instalar"
+        install_sdk
+        ensure_key trader clave
+        trader prender
+        # After the account is up to date, and in the morning in case that one failed.
+        cat > "$TRADER_CRON" <<LINES
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+45 11,22 * * * root CEREBRO_STATE=$STATE CEREBRO_ENV=$ENV_FILE NOTICIAS_VENV=$VENV bash $APEX_DIR/scripts/cerebro.sh pensar 2>&1 | logger -t apex-cerebro
+LINES
+        chmod 644 "$TRADER_CRON"
+        echo "Listo. Decide después de cada cierre. Corre a las 19:45 de Buenos Aires."
+        ;;
+    pensar) trader pensar ;;
+    ia-apagar)
+        trader apagar
+        rm -f "$TRADER_CRON"
+        ;;
     correr | operar | estado | detalle | rearmar) cerebro "$1" ;;
     quitar)
-        rm -f "$CRON" "$PRACTICE_CRON"
+        rm -f "$CRON" "$PRACTICE_CRON" "$TRADER_CRON"
         echo "Apagado. La historia queda en $STATE."
         ;;
-    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|estado|detalle|rearmar|quitar" ;;
+    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|ia|ia-apagar|estado|detalle|rearmar|quitar" ;;
 esac

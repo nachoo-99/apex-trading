@@ -31,6 +31,8 @@ STOCKS = "SPY"
 # Of the money, for each rule. Equal and fixed, not chosen by which did better. An
 # active strategy joins here, and in RULES, once it passes the backtest.
 SHARES = {"reparto": 0.5, "tendencia": 0.5}
+# Of the money, reserved for the trades of a model while it is on (``bets.py``).
+TRADER_SHARE = 0.10
 AVERAGE_DAYS = 200
 DEFENSIVE_FACTOR = 0.5
 LOOKBACK = 250
@@ -72,10 +74,20 @@ class State:
     # What each rule last asked for with all the money, and the stances applied on top.
     asked: dict[str, dict[str, float]] = field(default_factory=dict)
     stances: dict[str, str] = field(default_factory=dict)
+    # The trades of a model and what is left of them. None if it was never turned on.
+    trader: dict[str, Any] | None = None
 
     @property
     def equity(self) -> float:
-        return sum(self.values.values())
+        return sum(self.values.values()) + self.in_trades
+
+    @property
+    def in_trades(self) -> float:
+        return float(sum(t["value"] for t in self.trader["open"])) if self.trader else 0.0
+
+    @property
+    def reserved(self) -> float:
+        return TRADER_SHARE if self.trader and not self.trader["stopped"] else 0.0
 
     @property
     def drawdown(self) -> float:
@@ -153,11 +165,15 @@ def tilt(rule: dict[str, float], stances: dict[str, str]) -> dict[str, float]:
 
 
 def advance(
-    state: State, closes: Closes, stances_on: Callable[[date], dict[str, str]] | None = None
+    state: State,
+    closes: Closes,
+    stances_on: Callable[[date], dict[str, str]] | None = None,
+    trades: Callable[[State, date, date], list[str]] | None = None,
 ) -> list[str]:
     """Process every day after ``state.last_day``. Returns what a person should know.
 
     ``stances_on`` gives the plan known before the close of a day, if there is one.
+    ``trades`` moves the trades of a model from one day to the next.
 
     The state is only touched once each day's prices were checked.
     """
@@ -171,6 +187,8 @@ def advance(
         new_month = (day.year, day.month) != (previous.year, previous.month)
         stances = stances_on(day) if stances_on else {}
         asked, targets = decide(state, closes, previous, new_month, stances)
+        if trades:
+            events += trades(state, previous, day)
         for symbol, change in growth.items():
             state.values[symbol] *= change
         state.benchmark *= growth[STOCKS]
@@ -197,7 +215,7 @@ def decide(
     asked = ask_rules(closes, previous)
     if not (new_month or state.rebalance_next):
         asked |= {name: state.asked[name] for name in MONTHLY if name in state.asked}
-    share = 0.0 if state.braked else insurance(state.drawdown)
+    share = 0.0 if state.braked else insurance(state.drawdown) * (1 - state.reserved)
     return asked, {s: w * share for s, w in tilt(combine(asked), stances).items()}
 
 
