@@ -60,7 +60,11 @@ def daily_closes(
 
 
 def daily_bars(
-    symbols: list[str], since: date, now: datetime, fetch: Callable[[str], dict[str, Any]]
+    symbols: list[str],
+    since: date,
+    now: datetime,
+    fetch: Callable[[str], dict[str, Any]],
+    adjustment: str = "all",
 ) -> dict[str, dict[date, dict[str, float]]]:
     """Open, high, low, close and volume (``o h l c v``) of finished days, by symbol."""
     local = now.astimezone(NEW_YORK)
@@ -69,7 +73,7 @@ def daily_bars(
         "end": (now.astimezone(UTC) - timedelta(minutes=16)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "limit": "10000",
         "timeframe": "1Day",
-        "adjustment": "all",
+        "adjustment": adjustment,
         "feed": "sip",
     }
     found: dict[str, dict[date, dict[str, float]]] = {s: {} for s in symbols}

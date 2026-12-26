@@ -284,7 +284,7 @@ def think(
     free = bets.MAX_OPEN - len(trader["open"]) - len(trader["orders"])
     if trader["decided"] == state.last_day or free <= 0:
         return []
-    check_budget(trader, now)
+    check_budget(state, now)
     day = date.fromisoformat(state.last_day)
     bars = daily_bars([*UNIVERSE, *REFERENCES], day - HISTORY, now, fetch)
     newest = max((d for days in bars.values() for d in days), default=None)
@@ -320,15 +320,18 @@ def think(
     return ["La IA quiere comprar a la próxima apertura:", *plans]
 
 
-def check_budget(trader: dict[str, Any], now: datetime) -> None:
-    spent = trader["spent"].get(now.strftime("%Y-%m"), 0.0)
+def check_budget(state: engine.State, now: datetime) -> None:
+    """One limit for everything the account asks."""
+    month = now.strftime("%Y-%m")
+    parts = (state.trader, state.companies)
+    spent = sum(part["spent"].get(month, 0.0) for part in parts if part)
     if spent >= MONTHLY_LIMIT:
         raise PlanError(f"ya se gastaron USD {spent:.2f} este mes (tope: {MONTHLY_LIMIT:.0f})")
 
 
-def pay(trader: dict[str, Any], now: datetime, response: Any) -> None:
+def pay(part: dict[str, Any], now: datetime, response: Any) -> None:
     month = now.strftime("%Y-%m")
-    trader["spent"][month] = trader["spent"].get(month, 0.0) + cost(response)
+    part["spent"][month] = part["spent"].get(month, 0.0) + cost(response)
 
 
 # --- Review of closed trades ------------------------------------------------------
@@ -361,7 +364,7 @@ def review(
     pending = [t for t in bets.of_this_version(trader) if "lesson" not in t] if trader else []
     if trader is None or not pending:
         return []
-    check_budget(trader, now)
+    check_budget(state, now)
     since = date.fromisoformat(min(t["day"] for t in pending)) - timedelta(days=20)
     bars = daily_bars(sorted({t["symbol"] for t in pending}), since, now, fetch)
     told = [_told(i, t, bars[t["symbol"]]) for i, t in enumerate(pending)]

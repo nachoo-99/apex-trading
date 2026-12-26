@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from cerebro import engine, practice, trader
+from cerebro import chooser, engine, practice, trader
 from cerebro.prices import alpaca_fetch, daily_closes
 
 INITIAL_AMOUNT = 10_000.0
@@ -62,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         print(trader.summary(state.trader))
         if args.command == "detalle":
             print(trader.lessons(state.trader))
+    if state.companies:
+        print()
+        print(chooser.summary(state, plans=args.command == "detalle"))
     if practiced:
         print()
         print(practice_summary(practiced, state))
@@ -79,10 +82,12 @@ def run(path: Path, env: dict[str, str]) -> int:
             plan = engine.describe(engine.target_weights(closes, max(closes)))
             events = [f"arranca con USD {INITIAL_AMOUNT:,.0f} simulados. Al próximo cierre: {plan}"]
         else:
-            trades = None
+            trades = companies = None
             if state.trader:
                 trades = trader.trades_with(trader.recent_bars(state, datetime.now(UTC), fetch))
-            events = engine.advance(state, closes, trades=trades)
+            if state.companies:
+                companies = chooser.closes_for(state, datetime.now(UTC), fetch)
+            events = engine.advance(state, closes, trades=trades, companies=companies)
         save(path, state)
     except Exception as exc:
         # Whatever failed, the saved state is the last good one and the next
@@ -170,8 +175,8 @@ def practice_summary(state: engine.State, simulated: engine.State) -> str:
             f"  Del {first} al {last}: práctica {own[last] / own[first] - 1:+.2%}, "
             f"simulación {other[last] / other[first] - 1:+.2%}"
         )
-        if simulated.trader:
-            lines.append("  La simulación incluye los trades de la IA. La práctica, no.")
+        if simulated.trader or simulated.companies:
+            lines.append("  La simulación incluye la IA y las empresas. La práctica, no.")
     return "\n".join([*lines, *last_trades(state)])
 
 
@@ -197,6 +202,8 @@ def summary(state: engine.State) -> str:
     ]
     if state.trader:
         lines.append(f"  {'Trades IA':<9} {state.in_trades / equity:>5.1%}")
+    if state.companies:
+        lines.append(f"  {'Empresas':<9} {state.in_companies / equity:>5.1%}")
     if state.braked:
         lines.append("  FRENO ACTIVADO: no compra hasta que lo rearmes.")
     elif state.rebalance_next:

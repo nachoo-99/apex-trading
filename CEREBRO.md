@@ -130,6 +130,31 @@ El modelo elige una y el código rechaza el trade que no la cumple (`cerebro/pla
 
 La cuenta de práctica de Alpaca no hace estos trades.
 
+## Empresas buenas a largo plazo
+
+Otra parte de la misma cuenta, **solo en simulación** y apagada hasta que la prendas: 6 empresas con 2% cada una, para tenerlas por años.
+
+```bash
+sudo bash scripts/cerebro.sh empresas          # pide un contacto para la SEC y la prende
+sudo bash scripts/cerebro.sh empresas-apagar   # las vende al próximo cierre
+```
+
+**De dónde sale la plata.** De lo que las reglas quieren tener en acciones, así que el total en acciones no sube. Ese 12% es lo que mantienen incluso a la defensiva: un cambio de tendencia no vende las empresas. El seguro de 30% sí las achica, como a todo lo demás.
+
+**Cómo elige.** Cuatro veces por año, desde el 20 de febrero, mayo, agosto y noviembre, cuando ya están los balances (y la primera vez, al prenderla):
+
+1. Lee en la SEC, el regulador de EE. UU., los balances de las 400 empresas que más ganan.
+2. Una regla fija (`cerebro/companies.py`) deja las que venden más (5% por año o más en tres años, y más que hace un año), ganaron plata los últimos tres años, generan caja, ganan al menos 7% de lo que tienen, deben hasta 4 años de su caja y valen entre 5 y 40 veces su ganancia. Quedan afuera bancos, seguros, fondos e inmobiliarias. De esas toma las 20 mejores sumando crecimiento, rentabilidad y precio.
+3. Claude elige 6 de las 20 con esos números, hasta 2 por sector, y deja escrito el motivo, el riesgo y tres límites: ventas, margen y deuda.
+
+Si un dato falta, la empresa queda afuera: no se completa nada. Por eso faltan algunas conocidas.
+
+**Cuándo vende.** En la revisión, si el balance nuevo rompe un límite escrito al comprar. Que baje el precio no es motivo. Si pasó el 4% de la cuenta, se recorta a ese tope. También vende si deja de cotizar, si salta el freno o si la apagás.
+
+**Cómo se mide.** `estado` la compara, en los mismos días, con el fondo del S&P 500 (si elegir empresas suma) y con las 20 del filtro en partes iguales (si la IA suma algo sobre la regla). Hacen falta de 3 a 5 años para distinguir habilidad de suerte. `detalle` muestra el motivo y los límites de cada una.
+
+**Costo.** Menos de USD 0,50 por revisión, estimado, dentro del mismo tope de USD 10 por mes. La SEC es gratis y pide un nombre y un mail de contacto: quedan en `.env` como `SEC_CONTACTO` y solo se mandan a la SEC. La cuenta de práctica de Alpaca no compra estas empresas.
+
 ## Cuenta de práctica de Alpaca
 
 Sirve para ver si las órdenes se cumplen como supone la simulación, con plata ficticia:
