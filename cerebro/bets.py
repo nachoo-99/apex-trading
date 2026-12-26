@@ -1,0 +1,211 @@
+"""The part of the account that a model trades. No clock, network or files.
+
+A model proposes (``trader.py``) and everything that touches money happens here, with
+fixed limits. Each trade is written before it starts: why, the price at which it
+loses, the price at which it wins and how long it may last. Nobody changes it later.
+
+It lives inside the account of ``engine.py``: same money, same insurance.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from typing import TYPE_CHECKING, Any
+
+from cerebro.engine import CASH, TRADER_SHARE, PriceError, State, insurance
+
+if TYPE_CHECKING:
+    from datetime import date
+
+# Day, then open, high, low and close.
+Bar = tuple[float, float, float, float]
+Bars = dict[str, dict["date", Bar]]
+
+MAX_OPEN = 4
+SIZE = TRADER_SHARE / MAX_OPEN  # of the account, for each trade
+NEW_PER_DAY = 2
+STOP_RANGE = (0.02, 0.12)  # distance from the price to the losing exit
+SESSIONS = (2, 20)
+COST = 0.001  # each side: Alpaca charges no commission, this is the spread
+STOP_COST = 0.002  # a stop sells in a hurry
+MAX_LOSS = 0.02  # of the account when it started: past it, the model is turned off
+MIN_VALUE = 10.0
+MAX_DAILY_MOVE = 0.60
+ENOUGH = 100  # closed trades to judge it, once
+NEEDED_T = 2.0
+
+
+def new_trader(state: State) -> dict[str, Any]:
+    return {
+        "since": state.last_day,
+        "initial": state.equity,
+        "orders": [],
+        "open": [],
+        "closed": [],
+        "notes": [],
+        "spent": {},
+        "decided": None,
+        "stopped": None,
+    }
+
+
+def problem(trade: dict[str, Any], price: float) -> str | None:
+    """Why a trade can't start at this price, if it can't."""
+    loss, gain = 1 - trade["stop"] / price, trade["target"] / price - 1
+    if not STOP_RANGE[0] <= loss <= STOP_RANGE[1]:
+        return f"la salida con pérdida queda a {loss:.1%} del precio"
+    if gain < loss:
+        return "arriesga más de lo que busca ganar"
+    return None
+
+
+def session(state: State, previous: date, day: date, bars: Bars) -> list[str]:
+    """What happened to the trades on ``day``, knowing only orders written before it."""
+    trader = state.trader
+    if trader is None:
+        return []
+    live = trader["open"] + trader["orders"]
+    for trade in live:
+        _check(trade, bars.get(trade["symbol"], {}), previous, day)
+    for trade in live:
+        _rescale(trade, bars.get(trade["symbol"], {}).get(previous))
+
+    events: list[str] = []
+    leaving = "freno de la cuenta" if state.braked else trader["stopped"]
+    average = _average_growth(bars, previous, day)
+    for trade in list(trader["open"]):
+        bar = bars.get(trade["symbol"], {}).get(day)
+        if bar is None:
+            continue  # halted: it keeps its last value
+        trade["sessions"] += 1
+        trade["list"] *= average
+        events += _follow(state, trade, bar, day, leaving)
+
+    orders, trader["orders"] = trader["orders"], []
+    for order in orders:
+        if day.isoformat() < order["from"]:
+            trader["orders"].append(order)
+            continue
+        bar = bars.get(order["symbol"], {}).get(day)
+        if leaving or bar is None or len(trader["open"]) >= MAX_OPEN:
+            continue
+        reason = problem(order, bar[0])
+        if reason:
+            events.append(f"{day}: no compró {order['symbol']} a la apertura: {reason}")
+            continue
+        order["list"] = statistics.fmean(p[day][3] / p[day][0] for p in bars.values() if day in p)
+        events += _open(state, order, bar, day)
+
+    if trader["stopped"] is None and result(trader) <= -MAX_LOSS * trader["initial"]:
+        trader["stopped"] = f"perdió {MAX_LOSS:.0%} de la cuenta"
+        events.append(f"{day}: la IA {trader['stopped']} y se apaga. Mañana cierra lo que tenga.")
+    return events
+
+
+def result(trader: dict[str, Any]) -> float:
+    """Dollars won or lost so far, after costs and before paying for the model."""
+    still = sum(t["value"] - t["paid"] for t in trader["open"])
+    return float(sum(t["dollars"] for t in trader["closed"]) + still)
+
+
+def verdict(trader: dict[str, Any]) -> str:
+    """The rule written before the first trade. It looks once, at the first ``ENOUGH``."""
+    closed = trader["closed"]
+    if len(closed) < ENOUGH:
+        return f"Van {len(closed)} de {ENOUGH} trades cerrados: todavía no se puede juzgar."
+    first = closed[:ENOUGH]
+    extra = [t["gain"] - t["list"] for t in first]
+    t = statistics.fmean(extra) / statistics.stdev(extra) * math.sqrt(ENOUGH)
+    dollars = sum(t["dollars"] for t in first) - first[-1]["spent"]
+    passed = t >= NEEDED_T and dollars > 0
+    return (
+        f"{'SIRVE' if passed else 'NO SIRVE'}: en los primeros {ENOUGH} trades, "
+        f"{statistics.fmean(extra):+.2%} por trade contra la lista (t = {t:.1f}, hace falta "
+        f"{NEEDED_T:.0f}) y USD {dollars:+,.2f} después de pagar el modelo."
+    )
+
+
+def _check(trade: dict[str, Any], prices: dict[date, Bar], previous: date, day: date) -> None:
+    before, now = prices.get(previous), prices.get(day)
+    if before and now and abs(now[3] / before[3] - 1) > MAX_DAILY_MOVE:
+        raise PriceError(f"{trade['symbol']} se movió {now[3] / before[3] - 1:+.0%} el {day}")
+
+
+def _rescale(trade: dict[str, Any], before: Bar | None) -> None:
+    """Splits and dividends change every past price, so the written ones follow."""
+    if before is None:
+        return
+    factor = before[3] / trade["last"]
+    for name in ("stop", "target", "last", "entry"):
+        if name in trade:
+            trade[name] *= factor
+
+
+def _average_growth(bars: Bars, previous: date, day: date) -> float:
+    growth = [p[day][3] / p[previous][3] for p in bars.values() if day in p and previous in p]
+    return statistics.fmean(growth) if growth else 1.0
+
+
+def _open(state: State, order: dict[str, Any], bar: Bar, day: date) -> list[str]:
+    assert state.trader is not None
+    wanted = SIZE * state.equity * insurance(state.drawdown)
+    paid = min(wanted, state.values[CASH])
+    if paid < MIN_VALUE:
+        return []
+    state.values[CASH] -= paid
+    price = bar[0]
+    # ``paid`` includes the cost, so a trade that goes nowhere shows a loss.
+    trade = order | {
+        "day": day.isoformat(),
+        "entry": price,
+        "last": price,
+        "paid": paid,
+        "value": paid * (1 - COST),
+        "sessions": 1,
+    }
+    state.trader["open"].append(trade)
+    text = (
+        f"{day}: la IA compró {trade['symbol']} por USD {paid:,.2f} a {price:,.2f}. "
+        f"Sale en {trade['stop']:,.2f} si pierde, en {trade['target']:,.2f} si gana, o en "
+        f"{trade['max_sessions']} ruedas. Motivo: {trade['reason']}"
+    )
+    return [text, *_follow(state, trade, bar, day, None)]
+
+
+def _follow(
+    state: State, trade: dict[str, Any], bar: Bar, day: date, leaving: str | None
+) -> list[str]:
+    """Leave if it has to. If a day touched both exits, it counts as the losing one."""
+    opened, high, low, close = bar
+    if leaving:
+        price, why, cost = opened, leaving, COST
+    elif low <= trade["stop"]:
+        price, why, cost = min(opened, trade["stop"]), "llegó a la pérdida máxima", STOP_COST
+    elif high >= trade["target"]:
+        price, why, cost = max(opened, trade["target"]), "llegó al objetivo", COST
+    elif trade["sessions"] >= trade["max_sessions"]:
+        price, why, cost = close, "se cumplió el plazo", COST
+    else:
+        trade["value"] *= close / trade["last"]
+        trade["last"] = close
+        return []
+    assert state.trader is not None
+    got = trade["value"] * price / trade["last"] * (1 - cost)
+    state.values[CASH] += got
+    state.trader["open"].remove(trade)
+    dollars, gain = got - trade["paid"], got / trade["paid"] - 1
+    kept = ("symbol", "reason", "day", "entry", "stop", "target", "paid", "sessions")
+    state.trader["closed"].append(
+        {name: trade[name] for name in kept}
+        | {
+            "closed": day.isoformat(),
+            "price": price,
+            "why": why,
+            "dollars": dollars,
+            "gain": gain,
+            "list": trade["list"] - 1,
+            "spent": sum(state.trader["spent"].values()),
+        }
+    )
+    return [f"{day}: la IA vendió {trade['symbol']} ({why}): USD {dollars:+,.2f}, {gain:+.1%}"]

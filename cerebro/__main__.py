@@ -1,4 +1,7 @@
-"""``python3 -m cerebro correr | estado | detalle | rearmar``. Only the standard library is used."""
+"""``python3 -m cerebro correr | practica | operar | estado | detalle | rearmar``.
+
+Only the standard library is used.
+"""
 
 from __future__ import annotations
 
@@ -12,34 +15,54 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from cerebro import engine
+from cerebro import engine, practice, trader
 from cerebro.prices import alpaca_fetch, daily_closes
 
 INITIAL_AMOUNT = 10_000.0
+COMMANDS = ["correr", "practica", "operar", "estado", "detalle", "rearmar"]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cerebro", description="Reglas diarias, en simulación.")
-    parser.add_argument("command", choices=["correr", "estado", "detalle", "rearmar"])
+    parser = argparse.ArgumentParser(prog="cerebro", description="Reglas diarias, sin plata real.")
+    parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--state", type=Path, default=Path("/var/lib/apex-cerebro/estado.json"))
     parser.add_argument("--env", type=Path, default=Path(".env"), help="claves del bot")
     args = parser.parse_args(argv)
     if args.command == "correr":
         return run(args.state, read_env(args.env))
+    practice_path = args.state.with_name("practica.json")
+    if args.command == "practica":
+        return check_practice(read_env(args.env))
+    if args.command == "operar":
+        return operate(practice_path, read_env(args.env))
+    practiced = load(practice_path)
     state = load(args.state)
     if state is None:
         sys.exit("Todavía no arrancó.")
     if args.command == "rearmar":
-        if not state.braked:
+        braked = [
+            (path, account)
+            for path, account in ((args.state, state), (practice_path, practiced))
+            if account and account.braked
+        ]
+        if not braked:
             sys.exit("El freno no está activado: no hay nada para rearmar.")
-        engine.rearm(state)
-        save(args.state, state)
-        print("Freno rearmado. Al próximo cierre vuelve a invertir.")
-        print(f"El {engine.BRAKE_DRAWDOWN:.0%} se cuenta de nuevo desde USD {state.equity:,.2f}.")
+        for path, account in braked:
+            engine.rearm(account)
+            save(path, account)
+            print("Freno rearmado. Al próximo cierre vuelve a invertir.")
+            limit, equity = engine.BRAKE_DRAWDOWN, account.equity
+            print(f"El {limit:.0%} se cuenta de nuevo desde USD {equity:,.2f}.")
         return 0
     print(summary(state))
     if args.command == "detalle":
         print(detail(state))
+    if state.trader:
+        print()
+        print(trader.summary(state.trader))
+    if practiced:
+        print()
+        print(practice_summary(practiced, state))
     return 0
 
 
@@ -54,7 +77,10 @@ def run(path: Path, env: dict[str, str]) -> int:
             plan = engine.describe(engine.target_weights(closes, max(closes)))
             events = [f"arranca con USD {INITIAL_AMOUNT:,.0f} simulados. Al próximo cierre: {plan}"]
         else:
-            events = engine.advance(state, closes)
+            trades = None
+            if state.trader:
+                trades = trader.trades_with(trader.recent_bars(state, datetime.now(UTC), fetch))
+            events = engine.advance(state, closes, trades=trades)
         save(path, state)
     except Exception as exc:
         # Whatever failed, the saved state is the last good one and the next
@@ -70,34 +96,110 @@ def run(path: Path, env: dict[str, str]) -> int:
     return 0
 
 
+def practice_broker(env: dict[str, str]) -> practice.Practice:
+    if env.get("ALPACA_PAPER", "true").lower() != "true":
+        raise practice.BrokerError("ALPACA_PAPER no es true, y esto solo opera en práctica")
+    keys = env.get("ALPACA_API_KEY", ""), env.get("ALPACA_API_SECRET", "")
+    return practice.Practice(practice.paper_send(*keys))
+
+
+def check_practice(env: dict[str, str]) -> int:
+    """Whether the paper account can be used, without sending anything."""
+    try:
+        account = practice_broker(env).account()
+    except practice.BrokerError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    total = account.cash + sum(account.values.values())
+    print(f"Cuenta de práctica de Alpaca lista: USD {total:,.2f} ficticios.")
+    return 0
+
+
+def operate(path: Path, env: dict[str, str]) -> int:
+    """Trade in Alpaca's paper account, if it is time. Cron calls it every ten minutes."""
+    try:
+        broker = practice_broker(env)
+        day = broker.session_to_trade()
+        state = load(path)
+        if day is None or (state and state.last_day >= day.isoformat()):
+            return 0
+        previous = broker.previous_session(day)
+        if state is None:
+            state = practice.start(previous, broker.account())
+        fetch = alpaca_fetch(env["ALPACA_API_KEY"], env["ALPACA_API_SECRET"])
+        closes = daily_closes(previous, datetime.now(UTC), fetch)
+        events = practice.operate(broker, state, closes, previous, day)
+        save(path, state)
+    except Exception as exc:
+        # Nothing was saved, so the next call goes on from what Alpaca has.
+        print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        notify(env, f"Cerebro (práctica en Alpaca): no pudo operar: {exc}")
+        return 1
+    for event in events:
+        print(event)
+    if events:
+        notify(env, "Cerebro (práctica en Alpaca): " + "\n".join(events))
+    print(f"ok práctica {state.last_day}: USD {state.equity:,.2f}")
+    return 0
+
+
+NAMES = {
+    "SPY": "Acciones",
+    "IEF": "Bonos",
+    "GLD": "Oro",
+    engine.CRYPTO: "Bitcoin",
+    engine.CASH: "Efectivo",
+}
+
+
+def practice_summary(state: engine.State, simulated: engine.State) -> str:
+    """The paper account, and how far it is from the simulation over the same days."""
+    lines = [f"Cuenta de práctica de Alpaca, al operar el {state.last_day} (sin plata real)"]
+    lines.append(f"  Cuenta:            USD {state.equity:,.2f}")
+    lines += [f"  {NAMES[s]:<9} {value / state.equity:>5.1%}" for s, value in state.values.items()]
+    if state.braked:
+        lines.append("  FRENO ACTIVADO: no compra hasta que lo rearmes.")
+    own = {d["day"]: d["equity"] for d in state.days}
+    other = {d["day"]: d["equity"] for d in simulated.days}
+    shared = sorted(own.keys() & other.keys())
+    if len(shared) > 1:
+        first, last = shared[0], shared[-1]
+        lines.append(
+            f"  Del {first} al {last}: práctica {own[last] / own[first] - 1:+.2%}, "
+            f"simulación {other[last] / other[first] - 1:+.2%}"
+        )
+        if simulated.trader:
+            lines.append("  La simulación incluye los trades de la IA. La práctica, no.")
+    return "\n".join([*lines, *last_trades(state)])
+
+
+def last_trades(state: engine.State) -> list[str]:
+    lines = ["Últimas operaciones:"] if state.trades else []
+    for t in state.trades[-6:]:
+        action = "compra" if t["amount"] > 0 else "venta"
+        price = f" a {t['price']:,.2f}" if "price" in t else ""
+        part, amount = NAMES[t["symbol"]], abs(t["amount"])
+        lines.append(f"  {t['day']} {action} {part} USD {amount:,.2f}{price}")
+    return lines
+
+
 def summary(state: engine.State) -> str:
     equity, stocks = state.equity, state.benchmark
-    names = {
-        "SPY": "Acciones",
-        "IEF": "Bonos",
-        "GLD": "Oro",
-        engine.CRYPTO: "Bitcoin",
-        engine.CASH: "Efectivo",
-    }
     lines = [
         f"Simulación al {state.last_day} (sin plata real)",
         f"  Cuenta:            USD {equity:,.2f} ({equity / state.initial - 1:+.1%})",
         f"  Todo en la bolsa:  USD {stocks:,.2f} ({stocks / state.initial - 1:+.1%})",
         f"  Caída desde el máximo: {state.drawdown:.1%} "
         f"(achica desde cerca de 12%, límite {engine.BRAKE_DRAWDOWN:.0%})",
-        *(f"  {names[s]:<9} {value / equity:>5.1%}" for s, value in state.values.items()),
+        *(f"  {NAMES[s]:<9} {value / equity:>5.1%}" for s, value in state.values.items()),
     ]
+    if state.trader:
+        lines.append(f"  {'Trades IA':<9} {state.in_trades / equity:>5.1%}")
     if state.braked:
         lines.append("  FRENO ACTIVADO: no compra hasta que lo rearmes.")
     elif state.rebalance_next:
         lines.append("  Compra al próximo cierre.")
-    if state.trades:
-        lines.append("Últimas operaciones:")
-        for t in state.trades[-6:]:
-            action = "compra" if t["amount"] > 0 else "venta"
-            part, amount = names[t["symbol"]], abs(t["amount"])
-            lines.append(f"  {t['day']} {action} {part} USD {amount:,.2f}")
-    return "\n".join(lines)
+    return "\n".join([*lines, *last_trades(state)])
 
 
 def detail(state: engine.State) -> str:

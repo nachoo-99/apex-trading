@@ -1,4 +1,4 @@
-"""Daily closes from Alpaca. It never sends orders."""
+"""Daily closes from Alpaca. It only reads."""
 
 from __future__ import annotations
 
@@ -42,13 +42,13 @@ def daily_closes(
     # Adjusted, or every dividend and split would look like a loss.
     stock_query = {"timeframe": "1Day", "adjustment": "all", "feed": "sip"}
     prices: dict[str, dict[date, float]] = {s: {} for s in (*funds, CRYPTO)}
-    for symbol, opened, close in _bars(STOCKS_URL, funds, query | stock_query, fetch):
-        prices[symbol][opened.date()] = close
+    for symbol, opened, bar in _bars(STOCKS_URL, funds, query | stock_query, fetch):
+        prices[symbol][opened.date()] = float(bar["c"])
     # Bitcoin never closes: take its price when the stock market does. Bars come
     # in order, so a missing hour leaves the previous one of that day.
-    for symbol, opened, close in _bars(CRYPTO_URL, [CRYPTO], query | {"timeframe": "1Hour"}, fetch):
+    for symbol, opened, bar in _bars(CRYPTO_URL, [CRYPTO], query | {"timeframe": "1Hour"}, fetch):
         if opened.hour < STOCK_CLOSE_HOUR:
-            prices[symbol][opened.date()] = close
+            prices[symbol][opened.date()] = float(bar["c"])
 
     days = set.intersection(*(set(closes) for closes in prices.values()))
     if (local.hour, local.minute) < CLOSED_BY:
@@ -59,17 +59,37 @@ def daily_closes(
     return {d: {s: prices[s][d] for s in prices} for d in sorted(days)}
 
 
+def daily_bars(
+    symbols: list[str], since: date, now: datetime, fetch: Callable[[str], dict[str, Any]]
+) -> dict[str, dict[date, dict[str, float]]]:
+    """Open, high, low, close and volume (``o h l c v``) of finished days, by symbol."""
+    local = now.astimezone(NEW_YORK)
+    query = {
+        "start": since.isoformat(),
+        "end": (now.astimezone(UTC) - timedelta(minutes=16)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "limit": "10000",
+        "timeframe": "1Day",
+        "adjustment": "all",
+        "feed": "sip",
+    }
+    found: dict[str, dict[date, dict[str, float]]] = {s: {} for s in symbols}
+    for symbol, opened, bar in _bars(STOCKS_URL, symbols, query, fetch):
+        if opened.date() < local.date() or (local.hour, local.minute) >= CLOSED_BY:
+            found[symbol][opened.date()] = {k: float(bar[k]) for k in "ohlcv"}
+    return found
+
+
 def _bars(
     url: str, symbols: list[str], query: dict[str, str], fetch: Callable[[str], dict[str, Any]]
-) -> Iterator[tuple[str, datetime, float]]:
-    """Symbol, New York opening time and close of every bar, page by page."""
+) -> Iterator[tuple[str, datetime, dict[str, Any]]]:
+    """Symbol, New York opening time and prices of every bar, page by page."""
     query = query | {"symbols": ",".join(symbols)}
     while True:
         page = fetch(url + "?" + urllib.parse.urlencode(query))
         for symbol, bars in (page.get("bars") or {}).items():
             for bar in bars:
                 opened = datetime.fromisoformat(bar["t"].replace("Z", "+00:00"))
-                yield symbol, opened.astimezone(NEW_YORK), float(bar["c"])
+                yield symbol, opened.astimezone(NEW_YORK), bar
         if not page.get("next_page_token"):
             return
         query["page_token"] = page["next_page_token"]

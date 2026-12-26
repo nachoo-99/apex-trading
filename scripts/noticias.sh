@@ -14,8 +14,6 @@ CRON="${NOTICIAS_CRON:-/etc/cron.d/apex-noticias}"
 STATE="${NOTICIAS_STATE:-/var/lib/apex-cerebro/noticias.json}"
 ENV_FILE="${CEREBRO_ENV:-$APEX_DIR/.env}"
 VENV="${NOTICIAS_VENV:-/opt/apex-noticias-venv}"
-SDK="anthropic==2.25.0"
-KEY=CEREBRO_ANTHROPIC_API_KEY
 
 cd "$APEX_DIR"
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -26,30 +24,13 @@ noticias() {
         "$VENV/bin/python" -m cerebro.noticias "$1" --state "$STATE" --env "$ENV_FILE"
 }
 
-ask_key() {
-    local key tmp
-    read -r -s -p "Clave de Anthropic (no se ve al pegarla): " key </dev/tty
-    echo
-    [ -n "$key" ] || die "sin clave no hay plan"
-    tmp="$(mktemp "$ENV_FILE.XXXXXX")"
-    grep -v "^$KEY=" "$ENV_FILE" > "$tmp" || true
-    printf '%s=%s\n' "$KEY" "$key" >> "$tmp"
-    mv "$tmp" "$ENV_FILE"
-}
+. scripts/modelo.sh
 
 case "${1:-}" in
     instalar)
         [ -f "$ENV_FILE" ] || die "no encuentro $ENV_FILE"
-        if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
-            if ! python3 -m venv "$VENV" >/dev/null 2>&1; then
-                apt-get update -qq
-                apt-get install -y -qq python3-venv >/dev/null
-                python3 -m venv --clear "$VENV"
-            fi
-        fi
-        "$VENV/bin/python" -m pip install -q --no-cache-dir "$SDK"
-        grep -q "^$KEY=." "$ENV_FILE" || ask_key
-        until noticias clave; do ask_key; done
+        install_sdk
+        ensure_key noticias clave
         # Before the first run, so a source that is down today doesn't leave it off.
         # After the close in New York, and in the morning in case that one failed.
         cat > "$CRON" <<LINES

@@ -31,6 +31,8 @@ STOCKS = "SPY"
 # Of the money, for each rule. Equal and fixed, not chosen by which did better. An
 # active strategy joins here, and in RULES, once it passes the backtest.
 SHARES = {"reparto": 0.5, "tendencia": 0.5}
+# Of the money, reserved for the trades of a model while it is on (``bets.py``).
+TRADER_SHARE = 0.10
 AVERAGE_DAYS = 200
 DEFENSIVE_FACTOR = 0.5
 LOOKBACK = 250
@@ -72,10 +74,20 @@ class State:
     # What each rule last asked for with all the money, and the stances applied on top.
     asked: dict[str, dict[str, float]] = field(default_factory=dict)
     stances: dict[str, str] = field(default_factory=dict)
+    # The trades of a model and what is left of them. None if it was never turned on.
+    trader: dict[str, Any] | None = None
 
     @property
     def equity(self) -> float:
-        return sum(self.values.values())
+        return sum(self.values.values()) + self.in_trades
+
+    @property
+    def in_trades(self) -> float:
+        return float(sum(t["value"] for t in self.trader["open"])) if self.trader else 0.0
+
+    @property
+    def reserved(self) -> float:
+        return TRADER_SHARE if self.trader and not self.trader["stopped"] else 0.0
 
     @property
     def drawdown(self) -> float:
@@ -153,11 +165,15 @@ def tilt(rule: dict[str, float], stances: dict[str, str]) -> dict[str, float]:
 
 
 def advance(
-    state: State, closes: Closes, stances_on: Callable[[date], dict[str, str]] | None = None
+    state: State,
+    closes: Closes,
+    stances_on: Callable[[date], dict[str, str]] | None = None,
+    trades: Callable[[State, date, date], list[str]] | None = None,
 ) -> list[str]:
     """Process every day after ``state.last_day``. Returns what a person should know.
 
     ``stances_on`` gives the plan known before the close of a day, if there is one.
+    ``trades`` moves the trades of a model from one day to the next.
 
     The state is only touched once each day's prices were checked.
     """
@@ -170,12 +186,9 @@ def advance(
         growth = daily_growth(closes, previous, day, state)
         new_month = (day.year, day.month) != (previous.year, previous.month)
         stances = stances_on(day) if stances_on else {}
-        asked = ask_rules(closes, previous)
-        if not (new_month or state.rebalance_next):
-            asked |= {name: state.asked[name] for name in MONTHLY if name in state.asked}
-        share = 0.0 if state.braked else insurance(state.drawdown)
-        targets = {s: w * share for s, w in tilt(combine(asked), stances).items()}
-
+        asked, targets = decide(state, closes, previous, new_month, stances)
+        if trades:
+            events += trades(state, previous, day)
         for symbol, change in growth.items():
             state.values[symbol] *= change
         state.benchmark *= growth[STOCKS]
@@ -193,6 +206,17 @@ def advance(
         close_day(state, day)
         previous = day
     return events
+
+
+def decide(
+    state: State, closes: Closes, previous: date, new_month: bool, stances: dict[str, str]
+) -> tuple[dict[str, dict[str, float]], dict[str, float]]:
+    """What each rule asks for with the closes up to ``previous``, and the weights to hold."""
+    asked = ask_rules(closes, previous)
+    if not (new_month or state.rebalance_next):
+        asked |= {name: state.asked[name] for name in MONTHLY if name in state.asked}
+    share = 0.0 if state.braked else insurance(state.drawdown) * (1 - state.reserved)
+    return asked, {s: w * share for s, w in tilt(combine(asked), stances).items()}
 
 
 def daily_growth(closes: Closes, previous: date, day: date, state: State) -> dict[str, float]:
@@ -240,7 +264,8 @@ def percent(share: float) -> str:
     return f"{share * 100:.1f}".removesuffix(".0").replace(".", ",") + "%"
 
 
-def _trade(state: State, targets: dict[str, float], day: date) -> bool:
+def wanted_changes(state: State, targets: dict[str, float]) -> dict[str, float]:
+    """Dollars to buy (or sell, if negative) of each part. Small differences are left alone."""
     equity = state.equity
     changes = {}
     for symbol, weight in targets.items():
@@ -248,6 +273,11 @@ def _trade(state: State, targets: dict[str, float], day: date) -> bool:
         closing = weight == 0 and state.values[symbol] > 0
         if closing or abs(change) > MIN_CHANGE * equity or (state.rebalance_next and change):
             changes[symbol] = change
+    return changes
+
+
+def _trade(state: State, targets: dict[str, float], day: date) -> bool:
+    changes = wanted_changes(state, targets)
     # Sell first. Parts left alone can have grown past their weight, so what is
     # wanted may cost more than the cash there is: then buy less of everything.
     for symbol, change in changes.items():
