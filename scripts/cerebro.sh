@@ -78,7 +78,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 45 11,22 * * * root CEREBRO_STATE=$STATE CEREBRO_ENV=$ENV_FILE NOTICIAS_VENV=$VENV bash $APEX_DIR/scripts/cerebro.sh pensar 2>&1 | logger -t apex-cerebro
 LINES
         chmod 644 "$TRADER_CRON"
-        echo "Listo. Decide después de cada cierre. Corre a las 19:45 de Buenos Aires."
+        echo "Listo. Decide una vez por cierre: a las 19:45 de Buenos Aires o, si no pudo, a las 8:45."
         ;;
     pensar) trader pensar ;;
     ia-apagar)

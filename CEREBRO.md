@@ -78,7 +78,7 @@ Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no p
 
 ## Trades de una IA
 
-Una parte chica de la misma cuenta la opera un modelo, **solo en simulación**. Cada noche, Claude Opus 5.6 recibe los precios de 36 acciones y fondos (los mismos datos que dibujan un gráfico: un año por semana, los últimos 25 días completos, promedios, RSI y volumen) y propone hasta dos compras, o ninguna.
+Una parte chica de la misma cuenta la opera un modelo, **solo en simulación**. Cada noche, Claude Opus 5.6 recibe los precios de 36 acciones y fondos (los mismos datos que dibujan un gráfico: un año por semana, los últimos 25 días completos, promedios, RSI y volumen) y propone hasta dos compras, o ninguna. Antes de mirar cada nombre recibe un panorama: cómo están la bolsa, los bonos, el oro y Bitcoin, cuánto de la lista viene subiendo, los más fuertes y los más flojos.
 
 ```bash
 sudo bash scripts/cerebro.sh ia          # pide la clave de Anthropic y la prende
@@ -91,9 +91,9 @@ El modelo propone y el código decide qué se puede (`cerebro/bets.py`):
 | --- | --- |
 | Parte de la cuenta | 10%. Las reglas de siempre manejan el otro 90% |
 | Cada trade | 2,5% de la cuenta, hasta 4 abiertos |
-| Antes de entrar deja escrito | motivo, qué lo haría equivocarse, salida con pérdida, salida con ganancia y plazo |
+| Antes de entrar deja escrito | estrategia, motivo, qué lo haría equivocarse, pérdida máxima, cómo sale si gana y plazo |
 | Salida con pérdida | entre 2% y 12% abajo. Un salto al abrir puede perder más |
-| Después de entrar | no se cambia nada |
+| Después de entrar | nadie cambia nada. En las de tendencia, la salida sube sola con una regla fija y nunca baja |
 | Ventas en corto y deuda | no |
 | Costos | 0,10% al comprar y al vender, 0,20% si sale perdiendo |
 | Seguro de 30% | mira la cuenta entera: achica los trades nuevos y, si frena, cierra todo |
@@ -105,9 +105,28 @@ El modelo propone y el código decide qué se puede (`cerebro/bets.py`):
 1. Por trade, le gana a tener toda la lista en partes iguales esos mismos días (estadístico t de 2 o más).
 2. Lo que ganó en dólares paga lo que costó el modelo.
 
-Cambiar la lista, las instrucciones o el modelo reinicia la cuenta. `estado` muestra cada trade, el resultado y cuántos van.
+Cambiar la lista, las instrucciones, las estrategias o el modelo reinicia la cuenta: se sube `VERSION` en `cerebro/bets.py` y los trades anteriores dejan de contar. `estado` muestra cada trade, el resultado por estrategia y cuántos van. `detalle` suma la revisión de cada trade.
 
-**Lo que cuesta.** Cerca de USD 0,20 por consulta, estimado sin medir: USD 4 a 5 por mes. Con USD 10.000 de cuenta, la IA maneja USD 1.000, así que tiene que ganar 5% a 6% por año solo para pagarse. La clave se paga aparte de una suscripción a Claude y queda en `.env` como `CEREBRO_ANTHROPIC_API_KEY`. No la pongas como `ANTHROPIC_API_KEY`: esa la lee el bot. Anthropic guarda lo que recibe durante 30 días: son precios públicos y los trades simulados.
+### Estrategias
+
+El modelo elige una y el código rechaza el trade que no la cumple (`cerebro/playbook.py`). El estado del mercado también sale de una regla fija: favorable si SPY está arriba de su promedio de 200 ruedas y al menos la mitad de la lista arriba del suyo de 50; adverso si SPY está abajo y menos del 40% de la lista arriba; mixto en el resto.
+
+| Estrategia | Cuándo | Mercado | Cómo sale si gana |
+| --- | --- | --- | --- |
+| retroceso | viene subiendo, bajó 3% o más desde su máximo de 60 ruedas y está cerca de su promedio de 20 o de 50 | favorable o mixto | tendencia |
+| ruptura | cierra en su máximo de 60 ruedas, con 1,3 veces el volumen normal | favorable o mixto | tendencia |
+| lider | entre los 7 que más subieron en 3 meses | favorable o mixto | tendencia |
+| rebote | cayó rápido (RSI de 35 o menos) dentro de una suba larga | favorable o mixto | objetivo fijo, 2 a 7 ruedas |
+| refugio | subió más que SPY en el último mes | mixto o adverso | objetivo fijo, 5 a 20 ruedas |
+
+**Perder poco y dejar correr la ganancia.** Las de tendencia no tienen precio objetivo. La salida sigue al cierre más alto desde una distancia fija (tres movimientos diarios, o la del primer stop si es mayor), hasta 60 ruedas. Lo que se paga por eso: devuelve una parte de cada ganancia antes de salir, acierta menos veces y los 100 trades tardan más en juntarse. Ninguna estrategia está probada como ganadora: son ideas conocidas, elegidas antes del primer trade.
+
+### Cómo aprende
+
+- **Por regla fija:** el modelo recibe cuántos trades cerró cada estrategia, cuánto gana al acertar, cuánto pierde al errar y cómo le fue contra la lista. Una con 20 trades o más que pierde contra la lista (t de -1 o menos) queda en pausa. La regla es parte de lo que se mide, así que no reinicia la cuenta.
+- **Para la revisión de los 100:** cada trade cerrado queda revisado, con la causa y una lección. Eso lo leen ustedes y no vuelve al modelo: un trade suelto es casi todo suerte, y corregirse por uno solo es perseguir ruido. Cambiar el manual por esas lecciones sí reinicia la cuenta.
+
+**Lo que cuesta.** Cerca de USD 0,20 por consulta y unos centavos por revisión, estimado sin medir: USD 5 a 6 por mes, y menos cuando los cuatro lugares están ocupados, porque esas noches no consulta. Con USD 10.000 de cuenta, la IA maneja USD 1.000, así que tiene que ganar 6% a 7% por año solo para pagarse. La clave se paga aparte de una suscripción a Claude y queda en `.env` como `CEREBRO_ANTHROPIC_API_KEY`. No la pongas como `ANTHROPIC_API_KEY`: esa la lee el bot. Anthropic guarda lo que recibe durante 30 días: son precios públicos y los trades simulados.
 
 La cuenta de práctica de Alpaca no hace estos trades.
 
