@@ -69,12 +69,30 @@ El primer día solo anota el punto de partida y compra al cierre siguiente. Desp
 | Ver cómo va | `sudo bash scripts/cerebro.sh estado` |
 | Ver además qué pide cada regla | `sudo bash scripts/cerebro.sh detalle` |
 | Volver a invertir después del freno | `sudo bash scripts/cerebro.sh rearmar` |
+| Cambiar el nivel de riesgo | `sudo bash scripts/cerebro.sh riesgo arriesgado` (o `normal`) |
 | Apagarlo sin borrar la historia | `sudo bash scripts/cerebro.sh quitar` |
 | Ver si falló alguna vez | `journalctl -t apex-cerebro --since yesterday` |
 
 Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó 30%, otro 30% deja la cuenta 51% abajo del máximo original.
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
+
+## Nivel de riesgo
+
+Es la misma cuenta con las mismas reglas. Cambia cuánto Bitcoin puede tener: 10% en `normal`, el de siempre, y 20% en `arriesgado`, con lo demás achicado en proporción (48% acciones, 16% bonos, 16% oro). Se cambia cuando quieras: compra o vende al próximo cierre y no borra la historia. `estado` muestra el nivel y desde cuándo.
+
+Medido una vez, con costos y sin la IA ni las empresas:
+
+| | normal | arriesgado |
+| --- | --- | --- |
+| Por año, desde nov. de 2015 | 14,9% | 20,1% |
+| Peor caída | 16,8% | 22,2% |
+| Peor año | -15,6% | -21,2% |
+| Por año si Bitcoin hubiera subido 10% por año | 11,9% | 13,6% |
+| Por año si Bitcoin no hubiera subido | 11,3% | 11,9% |
+| Peor caída en esos dos casos | 17,0% | 24,8% |
+
+Casi toda la ventaja sale de que Bitcoin subió muchísimo. En el nivel arriesgado, un derrumbe de dos días (acciones -21% y Bitcoin -52%) con la cuenta ya 12% abajo la lleva a cerca de 29,7%, contra 26,3% en el normal. Algo peor pasaría el límite de 30%, porque el seguro reacciona al cierre del día siguiente.
 
 ## Trades de una IA
 
