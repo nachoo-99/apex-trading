@@ -44,7 +44,7 @@ NEEDED_T = 2.0
 def new_trader(state: State) -> dict[str, Any]:
     return {
         "since": state.last_day,
-        "initial": state.equity,
+        "initial": state.equity / state.units,
         "orders": [],
         "open": [],
         "closed": [],
@@ -102,7 +102,7 @@ def session(state: State, previous: date, day: date, bars: Bars) -> list[str]:
         order["list"] = statistics.fmean(p[day][3] / p[day][0] for p in bars.values() if day in p)
         events += _open(state, order, bar, day)
 
-    if trader["stopped"] is None and result(trader) <= -MAX_LOSS * trader["initial"]:
+    if trader["stopped"] is None and own_result(trader) <= -MAX_LOSS * trader["initial"]:
         trader["stopped"] = f"perdió {MAX_LOSS:.0%} de la cuenta"
         events.append(f"{day}: la IA {trader['stopped']} y se apaga. Mañana cierra lo que tenga.")
     return events
@@ -112,6 +112,16 @@ def result(trader: dict[str, Any]) -> float:
     """Dollars won or lost so far, after costs and before paying for the model."""
     still = sum(t["value"] - t["paid"] for t in trader["open"])
     return float(sum(t["dollars"] for t in trader["closed"]) + still)
+
+
+def own_result(trader: dict[str, Any]) -> float:
+    """The same, as if nobody had ever added money: deposits make later trades bigger."""
+    still = sum((t["value"] - t["paid"]) / t.get("units", 1.0) for t in trader["open"])
+    return float(sum(own_dollars(t) for t in trader["closed"]) + still)
+
+
+def own_dollars(trade: dict[str, Any]) -> float:
+    return float(trade["dollars"] / (trade.get("units") or 1.0))
 
 
 def of_this_version(trader: dict[str, Any]) -> list[dict[str, Any]]:
@@ -133,7 +143,7 @@ def verdict(trader: dict[str, Any]) -> str:
     first = closed[:ENOUGH]
     extra = [t["gain"] - t["list"] for t in first]
     t = t_statistic(extra)
-    dollars = sum(t["dollars"] for t in first) - first[-1]["spent"]
+    dollars = sum(own_dollars(t) for t in first) - first[-1]["spent"]
     passed = t >= NEEDED_T and dollars > 0
     return (
         f"{'SIRVE' if passed else 'NO SIRVE'}: en los primeros {ENOUGH} trades, "
@@ -179,6 +189,7 @@ def _open(state: State, order: dict[str, Any], bar: Bar, day: date) -> list[str]
         "top": price,
         "first_stop": order["stop"],
         "paid": paid,
+        "units": state.units,
         "value": paid * (1 - COST),
         "sessions": 1,
     }
@@ -241,7 +252,7 @@ def _follow(
     dollars, gain = got - trade["paid"], got / trade["paid"] - 1
     kept = (
         "symbol", "strategy", "market", "reason", "wrong_if", "rules",
-        "day", "entry", "first_stop", "stop", "target", "trail", "paid", "sessions",
+        "day", "entry", "first_stop", "stop", "target", "trail", "paid", "sessions", "units",
     )  # fmt: skip
     state.trader["closed"].append(
         {name: trade.get(name) for name in kept}

@@ -87,6 +87,12 @@ class State:
     level: str = NORMAL
     # When it was changed and to which level, so the history can be read later.
     level_changes: list[dict[str, str]] = field(default_factory=list)
+    # Money added later: what already entered and what enters at a coming close.
+    deposits: list[dict[str, Any]] = field(default_factory=list)
+    coming: list[dict[str, Any]] = field(default_factory=list)
+    # How many times bigger the deposits made the account. Equity over units is what it
+    # would be worth without them, so it only moves with what was won or lost.
+    units: float = 1.0
 
     @property
     def equity(self) -> float:
@@ -103,6 +109,10 @@ class State:
     @property
     def reserved(self) -> float:
         return TRADER_SHARE if self.trader and not self.trader["stopped"] else 0.0
+
+    @property
+    def put_in(self) -> float:
+        return float(self.initial + sum(d["amount"] for d in self.deposits))
 
     @property
     def drawdown(self) -> float:
@@ -212,6 +222,7 @@ def advance(
             state.values[symbol] *= change
         state.benchmark *= growth[STOCKS]
         state.peak = max(state.peak, state.equity)
+        events += add_money(state, day)
         state.asked, state.stances = asked, stances
         room = targets[STOCKS]
         if companies:
@@ -232,6 +243,39 @@ def advance(
         close_day(state, day)
         previous = day
     return events
+
+
+def add_money(state: State, day: date) -> list[str]:
+    """Let in the deposits written before ``day``, at its close.
+
+    The peak grows in the same proportion, so the fall stays the same: new money doesn't
+    hide a loss from the insurance. The benchmark gets the same money at the same close.
+    """
+    due = [d for d in state.coming if d["day"] < day.isoformat()]
+    if not due:
+        return []
+    state.coming = [d for d in state.coming if d not in due]
+    amount = sum(d["amount"] for d in due)
+    equity = state.equity
+    bigger = 1 + amount / equity
+    state.values[CASH] += amount
+    state.benchmark += amount
+    state.peak *= bigger
+    # Each one buys its part of the account at today's value, like in a fund.
+    bought = state.units / equity
+    state.units *= bigger
+    state.deposits += [d | {"entered": day.isoformat(), "units": d["amount"] * bought} for d in due]
+    state.rebalance_next = True  # small amounts would stay in cash
+    return [f"{day}: entró un aporte de USD {amount:,.2f}"]
+
+
+def parts(state: State) -> dict[str, tuple[float, float]]:
+    """What each one put in and what their part is worth today. The start is one unit."""
+    each = {"inicio": (state.initial, 1.0)}
+    for d in state.deposits:
+        amount, units = each.get(d["who"], (0.0, 0.0))
+        each[d["who"]] = (amount + d["amount"], units + d["units"])
+    return {who: (a, u / state.units * state.equity) for who, (a, u) in each.items()}
 
 
 def decide(
@@ -263,6 +307,7 @@ def close_day(state: State, day: date) -> None:
             "equity": round(state.equity, 2),
             "drawdown": round(state.drawdown, 4),
             "benchmark": round(state.benchmark, 2),
+            "units": state.units,
         }
     )
     state.last_day = day.isoformat()

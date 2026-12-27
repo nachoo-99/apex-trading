@@ -70,12 +70,31 @@ El primer día solo anota el punto de partida y compra al cierre siguiente. Desp
 | Ver además qué pide cada regla | `sudo bash scripts/cerebro.sh detalle` |
 | Volver a invertir después del freno | `sudo bash scripts/cerebro.sh rearmar` |
 | Cambiar el nivel de riesgo | `sudo bash scripts/cerebro.sh riesgo arriesgado` (o `normal`) |
+| Sumar plata simulada | `sudo bash scripts/cerebro.sh aporte 200 ana` |
 | Apagarlo sin borrar la historia | `sudo bash scripts/cerebro.sh quitar` |
 | Ver si falló alguna vez | `journalctl -t apex-cerebro --since yesterday` |
 
 Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó 30%, otro 30% deja la cuenta 51% abajo del máximo original.
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
+
+## Aportes
+
+Para simular que ponen más plata, por ejemplo todos los meses:
+
+```bash
+sudo bash scripts/cerebro.sh aporte 200 ana    # dólares, sin separar los miles, y quién los pone
+sudo bash scripts/cerebro.sh aporte cancelar   # saca el último, si todavía no entró
+```
+
+Queda anotado con la fecha, entra al primer cierre después de ese día y se invierte ahí mismo según las reglas. No se repite solo: se carga cada vez.
+
+- **No es ganancia.** `estado` separa lo puesto de lo ganado, y el rendimiento no cuenta los aportes. La comparación con la bolsa recibe la misma plata el mismo día.
+- **Es una sola cuenta.** El nombre es solo una etiqueta. `estado` muestra cuánto puso cada uno y cuánto vale hoy su parte: cada aporte compra una porción de la cuenta al valor del día en que entra, como en un fondo. Los USD 10.000 del arranque figuran como `inicio`.
+- **No tapa una caída.** Si la cuenta está 20% abajo de su máximo, después del aporte sigue 20% abajo para el seguro.
+- **No cambia cómo se juzga a la IA.** Sus trades nuevos son más grandes, pero la vara de los 100, la pausa y el corte de 2% se miden como si no hubiera aportes. Las empresas se miden en porcentaje: tampoco cambian. No se compra más de las que ya están, así que pesan menos en la cuenta.
+
+La cuenta de práctica de Alpaca no los recibe.
 
 ## Nivel de riesgo
 
