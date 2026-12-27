@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from cerebro import chooser, engine, practice, trader
+from cerebro import chooser, engine, practice, rule, trader
 from cerebro.prices import alpaca_fetch, daily_closes
 
 INITIAL_AMOUNT = 10_000.0
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         print(detail(state))
     if state.trader:
         print()
-        print(trader.summary(state.trader))
+        print(trader.summary(state.trader) + rule.summary(state.trader))
         if args.command == "detalle":
             print(trader.lessons(state.trader))
     if state.companies:

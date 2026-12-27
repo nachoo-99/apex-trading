@@ -144,6 +144,10 @@ El modelo elige una y el código rechaza el trade que no la cumple (`cerebro/pla
 - **Por regla fija:** el modelo recibe cuántos trades cerró cada estrategia, cuánto gana al acertar, cuánto pierde al errar y cómo le fue contra la lista. Una con 20 trades o más que pierde contra la lista (t de -1 o menos) queda en pausa. La regla es parte de lo que se mide, así que no reinicia la cuenta.
 - **Para la revisión de los 100:** cada trade cerrado queda revisado, con la causa y una lección. Eso lo leen ustedes y no vuelve al modelo: un trade suelto es casi todo suerte, y corregirse por uno solo es perseguir ruido. Cambiar el manual por esas lecciones sí reinicia la cuenta.
 
+### ¿Elige mejor que el manual?
+
+Cada trade cerrado se compara con todas las señales que dio el manual esa misma noche, sin IA y con una salida fija (`cerebro/rule.py`): stop a 3 movimientos diarios en las de tendencia y a 2 en las otras, objetivo mínimo y plazo máximo. Las dos partes se miden contra la lista. Solo se anota: no compra ni frena nada, el modelo no lo lee, no gasta y no reinicia la cuenta. Aparece en `estado` cuando cierran todas las señales de esa noche, lo que puede tardar unos tres meses, y se mira a los mismos 100 trades.
+
 **Lo que cuesta.** Cerca de USD 0,20 por consulta y unos centavos por revisión, estimado sin medir: USD 5 a 6 por mes, y menos cuando los cuatro lugares están ocupados, porque esas noches no consulta. Con USD 10.000 de cuenta, la IA maneja USD 1.000, así que tiene que ganar 6% a 7% por año solo para pagarse. La clave se paga aparte de una suscripción a Claude y queda en `.env` como `CEREBRO_ANTHROPIC_API_KEY`. No la pongas como `ANTHROPIC_API_KEY`: esa la lee el bot. Anthropic guarda lo que recibe durante 30 días: son precios públicos y los trades simulados.
 
 La cuenta de práctica de Alpaca no hace estos trades.

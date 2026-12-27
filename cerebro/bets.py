@@ -78,7 +78,7 @@ def session(state: State, previous: date, day: date, bars: Bars) -> list[str]:
 
     events: list[str] = []
     leaving = "freno de la cuenta" if state.braked else trader["stopped"]
-    average = _average_growth(bars, previous, day)
+    average = average_growth(bars, previous, day)
     for trade in list(trader["open"]):
         bar = bars.get(trade["symbol"], {}).get(day)
         if bar is None:
@@ -158,7 +158,7 @@ def _rescale(trade: dict[str, Any], before: Bar | None) -> None:
             trade[name] *= factor
 
 
-def _average_growth(bars: Bars, previous: date, day: date) -> float:
+def average_growth(bars: Bars, previous: date, day: date) -> float:
     growth = [p[day][3] / p[previous][3] for p in bars.values() if day in p and previous in p]
     return statistics.fmean(growth) if growth else 1.0
 
@@ -202,29 +202,38 @@ def exit_plan(trade: dict[str, Any]) -> str:
     )
 
 
+def leave(trade: dict[str, Any], bar: Bar, leaving: str | None) -> tuple[float, str, float] | None:
+    """Price, reason and cost of the exit, if it has to. Otherwise the exit follows the close.
+
+    If a day touched both exits, it counts as the losing one.
+    """
+    opened, high, low, close = bar
+    if leaving:
+        return opened, leaving, COST
+    if low <= trade["stop"]:
+        raised = trade["stop"] > trade.get("first_stop", trade["stop"])
+        why = "bajó hasta la salida, que había subido" if raised else "llegó a la pérdida máxima"
+        return min(opened, trade["stop"]), why, STOP_COST
+    if trade["target"] is not None and high >= trade["target"]:
+        return max(opened, trade["target"]), "llegó al objetivo", COST
+    if trade["sessions"] >= trade["max_sessions"]:
+        return close, "se cumplió el plazo", COST
+    if trade.get("trail"):
+        # With the close, so it counts from the next session on.
+        trade["top"] = max(trade["top"], close)
+        trade["stop"] = max(trade["stop"], trade["top"] * (1 - trade["trail"]))
+    return None
+
+
 def _follow(
     state: State, trade: dict[str, Any], bar: Bar, day: date, leaving: str | None
 ) -> list[str]:
-    """Leave if it has to. If a day touched both exits, it counts as the losing one."""
-    opened, high, low, close = bar
-    if leaving:
-        price, why, cost = opened, leaving, COST
-    elif low <= trade["stop"]:
-        raised = trade["stop"] > trade.get("first_stop", trade["stop"])
-        why = "bajó hasta la salida, que había subido" if raised else "llegó a la pérdida máxima"
-        price, cost = min(opened, trade["stop"]), STOP_COST
-    elif trade["target"] is not None and high >= trade["target"]:
-        price, why, cost = max(opened, trade["target"]), "llegó al objetivo", COST
-    elif trade["sessions"] >= trade["max_sessions"]:
-        price, why, cost = close, "se cumplió el plazo", COST
-    else:
-        trade["value"] *= close / trade["last"]
-        trade["last"] = close
-        if trade.get("trail"):
-            # With the close, so it counts from the next session on.
-            trade["top"] = max(trade["top"], close)
-            trade["stop"] = max(trade["stop"], trade["top"] * (1 - trade["trail"]))
+    exit_ = leave(trade, bar, leaving)
+    if exit_ is None:
+        trade["value"] *= bar[3] / trade["last"]
+        trade["last"] = bar[3]
         return []
+    price, why, cost = exit_
     assert state.trader is not None
     got = trade["value"] * price / trade["last"] * (1 - cost)
     state.values[CASH] += got
