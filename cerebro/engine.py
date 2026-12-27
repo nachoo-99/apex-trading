@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 
 WEIGHTS = {"SPY": 0.54, "IEF": 0.18, "GLD": 0.18, "BTC/USD": 0.10}
 CRYPTO = "BTC/USD"
+# How much risk to take, chosen by a person. The second one has twice the Bitcoin and
+# the rest in the same proportions. The rules and the insurance are the same in both.
+NORMAL, RISKY = "normal", "arriesgado"
+LEVELS = {NORMAL: WEIGHTS, RISKY: {"SPY": 0.48, "IEF": 0.16, "GLD": 0.16, CRYPTO: 0.20}}
 CASH = "BIL"  # Treasury bills of one to three months
 STOCKS = "SPY"
 # Of the money, for each rule. Equal and fixed, not chosen by which did better. An
@@ -80,6 +84,9 @@ class State:
     trader: dict[str, Any] | None = None
     # Companies kept for years (``companies.py``). None if they were never turned on.
     companies: dict[str, Any] | None = None
+    level: str = NORMAL
+    # When it was changed and to which level, so the history can be read later.
+    level_changes: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def equity(self) -> float:
@@ -120,20 +127,20 @@ def new_state(last_day: date, amount: float) -> State:
     return State(last_day.isoformat(), values, peak=amount, benchmark=amount, initial=amount)
 
 
-def split_weights(closes: Closes, days: list[date]) -> dict[str, float]:
+def split_weights(closes: Closes, days: list[date], full: dict[str, float]) -> dict[str, float]:
     window = days[-AVERAGE_DAYS:]
     targets = {}
-    for symbol, weight in WEIGHTS.items():
+    for symbol, weight in full.items():
         average = sum(closes[d][symbol] for d in window) / AVERAGE_DAYS
         up = closes[days[-1]][symbol] > average
         targets[symbol] = weight if up else weight * DEFENSIVE_FACTOR
     return targets
 
 
-def trend_weights(closes: Closes, days: list[date]) -> dict[str, float]:
+def trend_weights(closes: Closes, days: list[date], full: dict[str, float]) -> dict[str, float]:
     pairs = list(zip(days[-HISTORY_DAYS:], days[-STEPS:], strict=False))
     targets = {}
-    for symbol, weight in WEIGHTS.items():
+    for symbol, weight in full.items():
         signals = sum(closes[now][symbol] > closes[then][symbol] for then, now in pairs)
         targets[symbol] = weight * signals / STEPS
     return targets
@@ -143,12 +150,12 @@ RULES = {"reparto": split_weights, "tendencia": trend_weights}
 MONTHLY = {"reparto"}
 
 
-def ask_rules(closes: Closes, day: date) -> dict[str, dict[str, float]]:
+def ask_rules(closes: Closes, day: date, level: str = NORMAL) -> dict[str, dict[str, float]]:
     """What each rule wants, looking only at closes up to ``day``."""
     days = [d for d in sorted(closes) if d <= day]
     if len(days) < HISTORY_DAYS:
         raise PriceError(f"hacen falta {HISTORY_DAYS} cierres hasta {day} y hay {len(days)}")
-    return {name: rule(closes, days) for name, rule in RULES.items()}
+    return {name: rule(closes, days, LEVELS[level]) for name, rule in RULES.items()}
 
 
 def combine(asked: dict[str, dict[str, float]]) -> dict[str, float]:
@@ -231,7 +238,7 @@ def decide(
     state: State, closes: Closes, previous: date, new_month: bool, stances: dict[str, str]
 ) -> tuple[dict[str, dict[str, float]], dict[str, float]]:
     """What each rule asks for with the closes up to ``previous``, and the weights to hold."""
-    asked = ask_rules(closes, previous)
+    asked = ask_rules(closes, previous, state.level)
     if not (new_month or state.rebalance_next):
         asked |= {name: state.asked[name] for name in MONTHLY if name in state.asked}
     share = 0.0 if state.braked else insurance(state.drawdown) * (1 - state.reserved)
@@ -265,6 +272,15 @@ def rearm(state: State) -> None:
     """Invest again at the next close. The limit counts from today's money, not the old peak."""
     state.braked = False
     state.peak = state.equity
+    state.rebalance_next = True
+
+
+def set_level(state: State, level: str) -> None:
+    """Follow another level from the next close on. The money and the history stay."""
+    if level == state.level:
+        return
+    state.level = level
+    state.level_changes.append({"day": state.last_day, "level": level})
     state.rebalance_next = True
 
 

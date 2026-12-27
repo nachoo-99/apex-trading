@@ -345,7 +345,13 @@ def summary(state: engine.State, *, plans: bool = False) -> str:
         )
         if plans:
             lines.append(f"    {_plan(c)}")
-    lines += [f"  Compra al próximo cierre: {o['name']}. {o['reason']}" for o in mine["orders"]]
+    for o in mine["orders"]:
+        plan = _plan(o) if plans else o["reason"]
+        lines.append(f"  Compra al próximo cierre: {o['name']} ({o['symbol']}). {plan}")
+    empty = companies.COUNT - len(mine["open"]) - len(mine["orders"])
+    if mine["notes"] and empty > 0:
+        lines.append(f"  Lugares libres: {empty} de {companies.COUNT}. Sigue en Acciones.")
+        lines += [f"  Quedó afuera {r}." for r in mine["notes"][-1].get("refused", [])]
     lines += [
         f"  Vendida el {c['closed']}: {c['name']}, {c['gain']:+.1%}. {c['why']}"
         for c in mine["closed"][-5:]

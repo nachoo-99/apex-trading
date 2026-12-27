@@ -69,12 +69,30 @@ El primer día solo anota el punto de partida y compra al cierre siguiente. Desp
 | Ver cómo va | `sudo bash scripts/cerebro.sh estado` |
 | Ver además qué pide cada regla | `sudo bash scripts/cerebro.sh detalle` |
 | Volver a invertir después del freno | `sudo bash scripts/cerebro.sh rearmar` |
+| Cambiar el nivel de riesgo | `sudo bash scripts/cerebro.sh riesgo arriesgado` (o `normal`) |
 | Apagarlo sin borrar la historia | `sudo bash scripts/cerebro.sh quitar` |
 | Ver si falló alguna vez | `journalctl -t apex-cerebro --since yesterday` |
 
 Al rearmar, el 30% se cuenta de nuevo desde la plata de ese día. Si antes cayó 30%, otro 30% deja la cuenta 51% abajo del máximo original.
 
 Con Telegram configurado avisa cuando opera, cuando salta el freno y cuando no puede correr. Su estado entra en el backup cifrado de cada 2 horas.
+
+## Nivel de riesgo
+
+Es la misma cuenta con las mismas reglas. Cambia cuánto Bitcoin puede tener: 10% en `normal`, el de siempre, y 20% en `arriesgado`, con lo demás achicado en proporción (48% acciones, 16% bonos, 16% oro). Se cambia cuando quieras: compra o vende al próximo cierre y no borra la historia. `estado` muestra el nivel y desde cuándo.
+
+Medido una vez, con costos y sin la IA ni las empresas:
+
+| | normal | arriesgado |
+| --- | --- | --- |
+| Por año, desde nov. de 2015 | 14,9% | 20,1% |
+| Peor caída | 16,8% | 22,2% |
+| Peor año | -15,6% | -21,2% |
+| Por año si Bitcoin hubiera subido 10% por año | 11,9% | 13,6% |
+| Por año si Bitcoin no hubiera subido | 11,3% | 11,9% |
+| Peor caída en esos dos casos | 17,0% | 24,8% |
+
+Casi toda la ventaja sale de que Bitcoin subió muchísimo. En el nivel arriesgado, un derrumbe de dos días (acciones -21% y Bitcoin -52%) con la cuenta ya 12% abajo la lleva a cerca de 29,7%, contra 26,3% en el normal. Algo peor pasaría el límite de 30%, porque el seguro reacciona al cierre del día siguiente.
 
 ## Trades de una IA
 
@@ -125,6 +143,10 @@ El modelo elige una y el código rechaza el trade que no la cumple (`cerebro/pla
 
 - **Por regla fija:** el modelo recibe cuántos trades cerró cada estrategia, cuánto gana al acertar, cuánto pierde al errar y cómo le fue contra la lista. Una con 20 trades o más que pierde contra la lista (t de -1 o menos) queda en pausa. La regla es parte de lo que se mide, así que no reinicia la cuenta.
 - **Para la revisión de los 100:** cada trade cerrado queda revisado, con la causa y una lección. Eso lo leen ustedes y no vuelve al modelo: un trade suelto es casi todo suerte, y corregirse por uno solo es perseguir ruido. Cambiar el manual por esas lecciones sí reinicia la cuenta.
+
+### ¿Elige mejor que el manual?
+
+Cada trade cerrado se compara con todas las señales que dio el manual esa misma noche, sin IA y con una salida fija (`cerebro/rule.py`): stop a 3 movimientos diarios en las de tendencia y a 2 en las otras, objetivo mínimo y plazo máximo. Las dos partes se miden contra la lista. Solo se anota: no compra ni frena nada, el modelo no lo lee, no gasta y no reinicia la cuenta. Aparece en `estado` cuando cierran todas las señales de esa noche, lo que puede tardar unos tres meses, y se mira a los mismos 100 trades.
 
 **Lo que cuesta.** Cerca de USD 0,20 por consulta y unos centavos por revisión, estimado sin medir: USD 5 a 6 por mes, y menos cuando los cuatro lugares están ocupados, porque esas noches no consulta. Con USD 10.000 de cuenta, la IA maneja USD 1.000, así que tiene que ganar 6% a 7% por año solo para pagarse. La clave se paga aparte de una suscripción a Claude y queda en `.env` como `CEREBRO_ANTHROPIC_API_KEY`. No la pongas como `ANTHROPIC_API_KEY`: esa la lee el bot. Anthropic guarda lo que recibe durante 30 días: son precios públicos y los trades simulados.
 

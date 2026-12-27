@@ -306,6 +306,16 @@ def test_two_per_sector_and_no_more_than_the_free_places():
     assert len(refused) == 4
 
 
+def test_the_status_says_which_places_are_empty_and_why():
+    state = account(["C0"])
+    state.companies["notes"] = [{"day": "2026-12-26", "reading": "l", "refused": ["C9: caro"]}]
+    summary = chooser.summary(state)
+    assert "Lugares libres: 5 de 6" in summary
+    assert "Quedó afuera C9: caro" in summary
+    assert "La vende si" not in summary
+    assert "La vende si" in chooser.summary(state, plans=True)
+
+
 def test_no_limit_can_be_written_to_never_sell():
     given = pick("C0", ventas_minimo=-90, margen_minimo=-50, deuda_maxima=99)
     options = [candidate("C0")]

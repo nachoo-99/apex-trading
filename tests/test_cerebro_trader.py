@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cerebro import __main__ as cli
-from cerebro import bets, engine, playbook, trader
+from cerebro import bets, engine, playbook, rule, trader
 from cerebro.engine import CASH
 from cerebro.model import PlanError
 
@@ -468,7 +468,9 @@ def test_asks_once_per_close_and_writes_the_plan_down(ask):
     (written,) = state.trader["orders"]
     assert written["from"] == NEXT.isoformat()
     assert state.trader["spent"]["2026-12"] == pytest.approx(0.20)
-    assert "Compra a la próxima apertura: QQQ" in trader.summary(state.trader)
+    summary = trader.summary(state.trader)
+    assert "Compra a la próxima apertura: QQQ" in summary
+    assert bets.exit_plan(written) in summary
 
 
 def test_doing_nothing_is_an_answer(ask):
@@ -582,3 +584,104 @@ def test_turning_it_on_and_off(tmp_path):
     cli.save(path, state)
     with pytest.raises(SystemExit):
         run("prender")
+
+
+# --- Against its own manual, without a model ----------------------------------------
+
+
+def after(bars: dict, moves: list[float]) -> dict:
+    """The same prices and then these closes, against the last one."""
+    for days in bars.values():
+        last = days[DAY]["c"]
+        for i, move in enumerate(moves):
+            price = last * (1 + move)
+            days[NEXT + timedelta(days=i)] = {
+                "o": price, "h": price, "l": price, "c": price, "v": 1000.0,
+            }  # fmt: skip
+    return bars
+
+
+@pytest.mark.parametrize(
+    "days",
+    [
+        [(100, 104, 99, 103), (104, 112, 103, 111)],  # target
+        [(100, 101, 94, 96)],  # stop on the first day
+        [(100, 101, 99, 100), (80, 85, 79, 84)],  # gap
+        [(100, 101, 99, 100)] * 5,  # time
+    ],
+)
+def test_a_signal_ends_like_the_same_trade_of_the_account(days):
+    state = state_with_trader()
+    state.trader["orders"] = [order()]
+    play(state, *days)
+    (done,) = state.trader["closed"]
+    prices = {DAY + timedelta(days=i): b for i, b in enumerate([(100, 100, 100, 100), *days])}
+    ended, extra = rule.follow(order(), "QQQ", {"QQQ": prices}, DAY)
+    assert ended
+    assert extra == pytest.approx(done["gain"] - done["list"])
+
+
+def test_waits_for_every_signal_and_then_writes_it_once(monkeypatch):
+    state = state_with_trader()
+    trade = closed_one(state)
+    bars = after(market(), [0.0, 0.01])
+    monkeypatch.setattr(rule, "daily_bars", lambda *_: bars)
+    state.last_day = (NEXT + timedelta(days=1)).isoformat()
+    rule.compare(state, NIGHT, None)
+    assert "rule" not in trade
+    assert rule.summary(state.trader) == ""
+
+    after(bars, [0.0, 0.01, -0.5])  # now all of them hit their stop
+    rule.compare(state, NIGHT, None)
+    assert "rule" not in trade  # the account hasn't seen that day yet
+    state.last_day = (NEXT + timedelta(days=2)).isoformat()
+    rule.compare(state, NIGHT, None)
+    assert trade["rule"]["count"] == playbook.LEADERS
+    assert trade["rule"]["extra"] == pytest.approx(0.5 * 0.999 * 0.998 - 0.5)
+    assert "en 1 (t" in rule.summary(state.trader)
+
+    monkeypatch.setattr(rule, "daily_bars", lambda *_: pytest.fail("asked again"))
+    rule.compare(state, NIGHT, None)
+
+
+def test_what_it_already_had_that_night_was_not_an_option():
+    state = state_with_trader()
+    trade = closed_one(state)
+    bars = after(market(), [0.0, -0.5])
+    other = {"symbol": "XLE", "day": (DAY - timedelta(days=3)).isoformat()}
+    state.trader["open"] = [other]
+    assert rule.by_rule(state.trader, trade, bars)["count"] == playbook.LEADERS - 1
+
+
+def test_a_signal_that_opens_outside_its_plan_does_not_count():
+    prices = {"QQQ": {DAY: (100,) * 4, NEXT: (94,) * 4}}
+    assert rule.follow(order(), "QQQ", prices, DAY) == (True, None)
+
+
+def test_the_fixed_exits_are_the_ones_of_the_manual():
+    measured = {"range": 0.02}
+    trend = rule.fixed_exit("lider", measured, 100.0)
+    assert (trend["stop"], trend["trail"]) == (pytest.approx(94), pytest.approx(0.06))
+    assert (trend["target"], trend["max_sessions"]) == (None, playbook.TREND_SESSIONS)
+    refuge = rule.fixed_exit("refugio", measured, 100.0)
+    assert (refuge["stop"], refuge["target"]) == (pytest.approx(96), pytest.approx(106))
+    assert (refuge["trail"], refuge["max_sessions"]) == (None, 20)
+
+
+def test_the_model_never_reads_it():
+    state = state_with_trader()
+    trade = closed_one(state)
+    before = trader.build_prompt(state.trader, market(), DAY, 4)
+    trade["rule"] = {"count": 7, "extra": 0.1234}
+    assert trader.build_prompt(state.trader, market(), DAY, 4) == before
+    assert json.dumps(state.to_dict())
+    assert bets.VERSION == 2  # adding this doesn't start the 100 again
+
+
+def test_one_failing_does_not_stop_the_other(monkeypatch, capsys):
+    state, saved = state_with_trader(), []
+    monkeypatch.setattr(trader, "review", lambda *_: 1 / 0)
+    monkeypatch.setattr(rule, "compare", lambda *_: saved.append("compared"))
+    assert trader.look_back(state, None, None, lambda: saved.append("saved")) == []
+    assert saved == ["compared", "saved"]
+    assert "ZeroDivisionError" in capsys.readouterr().err

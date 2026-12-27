@@ -163,7 +163,7 @@ def _short(price: float) -> float:
 
 
 def build_prompt(trader: dict[str, Any], bars: dict[str, Any], day: date, free: int) -> str:
-    whole = {s: days for s, days in bars.items() if _complete(days, day)}
+    whole = {s: days for s, days in bars.items() if complete(days, day)}
     found = playbook.measures(whole, [s for s in whole if s in UNIVERSE])
     results = playbook.results(trader)
     data = {
@@ -193,7 +193,7 @@ def build_prompt(trader: dict[str, Any], bars: dict[str, Any], day: date, free: 
     )
 
 
-def _complete(days: dict[date, Any], day: date) -> bool:
+def complete(days: dict[date, Any], day: date) -> bool:
     return day in days and len(days) >= 60
 
 
@@ -207,7 +207,7 @@ def check(
     orders: list[dict[str, Any]] = []
     refused = []
     taken = {t["symbol"] for t in trader["open"] + trader["orders"]}
-    whole = {s: days for s, days in bars.items() if _complete(days, day)}
+    whole = {s: days for s, days in bars.items() if complete(days, day)}
     found = playbook.measures(whole, [s for s in whole if s in UNIVERSE])
     state, resting = playbook.market(found), playbook.paused(trader)
     for given in answer["trades"]:
@@ -290,7 +290,7 @@ def think(
     newest = max((d for days in bars.values() for d in days), default=None)
     if newest != day:
         raise PlanError(f"la cuenta está al {day} y los precios al {newest}")
-    if not _complete(bars[playbook.STOCKS], day):
+    if not complete(bars[playbook.STOCKS], day):
         raise PlanError(f"faltan precios de {playbook.STOCKS}")
     response = ask(client, SYSTEM, schema(), build_prompt(trader, bars, day, free), effort="medium")
     pay(trader, now, response)
@@ -452,7 +452,10 @@ def summary(trader: dict[str, Any]) -> str:
             f"{t['value'] / t['paid'] - 1:+.1%}. {bets.exit_plan(t)} {t['reason']}"
         )
     for t in trader["orders"]:
-        lines.append(f"  Compra a la próxima apertura: {t['symbol']}{_named(t)}. {t['reason']}")
+        lines.append(
+            f"  Compra a la próxima apertura: {t['symbol']}{_named(t)}. "
+            f"{bets.exit_plan(t)} {t['reason']}"
+        )
     for t in closed_trades[-5:]:
         lines.append(
             f"  Cerrado: {t['symbol']}{_named(t)}, {t['day']} a {t['closed']}, {t['gain']:+.1%} "
@@ -468,6 +471,29 @@ def summary(trader: dict[str, Any]) -> str:
 def _named(trade: dict[str, Any]) -> str:
     """Trades from before the strategies have none."""
     return f" ({trade['strategy']})" if trade.get("strategy") else ""
+
+
+def look_back(
+    state: engine.State,
+    client: Any,
+    fetch: Callable[[str], dict[str, Any]],
+    save: Callable[[], None],
+) -> list[str]:
+    """On closed trades. What fails is tried again next time: the new ones are already saved."""
+    from cerebro import rule  # noqa: PLC0415  # it imports this module
+
+    events: list[str] = []
+    try:
+        events = review(state, client, datetime.now(UTC), fetch, save)
+        save()
+    except Exception as exc:
+        print(f"ERROR al revisar trades cerrados: {type(exc).__name__}", file=sys.stderr)
+    try:
+        rule.compare(state, datetime.now(UTC), fetch)
+        save()
+    except Exception as exc:
+        print(f"ERROR al comparar con el manual: {type(exc).__name__}", file=sys.stderr)
+    return events
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -517,12 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         reason = exc if known else type(exc).__name__
         notify(env, f"Cerebro (simulación): hoy la IA no propuso trades: {reason}")
         return 1
-    try:
-        events += review(state, client, datetime.now(UTC), fetch, lambda: save(args.state, state))
-        save(args.state, state)
-    except Exception as exc:
-        # It tries again next time. The trades were already decided and saved.
-        print(f"ERROR al revisar trades cerrados: {type(exc).__name__}", file=sys.stderr)
+    events += look_back(state, client, fetch, lambda: save(args.state, state))
     if events:
         print("\n".join(events))
         notify(env, "Cerebro (simulación): " + "\n".join(events))
