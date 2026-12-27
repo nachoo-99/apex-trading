@@ -452,7 +452,10 @@ def summary(trader: dict[str, Any]) -> str:
             f"{t['value'] / t['paid'] - 1:+.1%}. {bets.exit_plan(t)} {t['reason']}"
         )
     for t in trader["orders"]:
-        lines.append(f"  Compra a la próxima apertura: {t['symbol']}{_named(t)}. {t['reason']}")
+        lines.append(
+            f"  Compra a la próxima apertura: {t['symbol']}{_named(t)}. "
+            f"{bets.exit_plan(t)} {t['reason']}"
+        )
     for t in closed_trades[-5:]:
         lines.append(
             f"  Cerrado: {t['symbol']}{_named(t)}, {t['day']} a {t['closed']}, {t['gain']:+.1%} "

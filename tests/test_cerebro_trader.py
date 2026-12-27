@@ -468,7 +468,9 @@ def test_asks_once_per_close_and_writes_the_plan_down(ask):
     (written,) = state.trader["orders"]
     assert written["from"] == NEXT.isoformat()
     assert state.trader["spent"]["2026-12"] == pytest.approx(0.20)
-    assert "Compra a la próxima apertura: QQQ" in trader.summary(state.trader)
+    summary = trader.summary(state.trader)
+    assert "Compra a la próxima apertura: QQQ" in summary
+    assert bets.exit_plan(written) in summary
 
 
 def test_doing_nothing_is_an_answer(ask):
