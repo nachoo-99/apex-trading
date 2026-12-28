@@ -237,12 +237,18 @@ def _execute(
     targets: dict[str, float],
     day: date,
 ) -> list[str]:
-    """Sell, then buy with what there is, then leave the rest in Treasury bills."""
+    """Sell, then buy with what there is, then leave the rest in Treasury bills.
+
+    What a stock or fund is sold for settles the next session, and Bitcoin only takes
+    settled dollars. So what it couldn't buy stays in cash: in Treasury bills it would
+    have to be sold again the next day, and would never be settled in time.
+    """
     problems: list[str] = []
 
-    def go(symbol: str, amount: float, quantity: str | None = None) -> None:
+    def go(symbol: str, amount: float, quantity: str | None = None) -> float:
+        """Dollars bought or sold."""
         if abs(amount) < MIN_ORDER and not quantity:
-            return
+            return 0.0
         try:
             order = broker.trade(day, symbol, amount, quantity)
         except BrokerError as exc:
@@ -250,10 +256,12 @@ def _execute(
             if exc.status not in (403, 422):
                 raise
             problems.append(f"{day}: Alpaca rechazó la orden de {symbol}: {exc}")
-            return
+            return 0.0
         if order["status"] != "filled":
             problems.append(f"{day}: la orden de {symbol} quedó en {order['status']}")
+        return float(order["filled_qty"] or 0) * float(order["filled_avg_price"] or 0)
 
+    waiting = 0.0
     cushion = CUSHION * equity
     sales = {s: c for s, c in changes.items() if c < 0}
     buys = {s: c for s, c in changes.items() if c > 0}
@@ -274,11 +282,19 @@ def _execute(
         # Bitcoin first: it only takes settled dollars, and the funds would use them up.
         for symbol in sorted(buys, key=lambda s: s != CRYPTO):
             amount = buys[symbol] * fits
-            if symbol == CRYPTO:
-                amount = min(amount, broker.account().settled)
-            go(symbol, amount)
+            if symbol != CRYPTO:
+                go(symbol, amount)
+                continue
+            settled = max(0.0, broker.account().settled)
+            waiting = max(0.0, amount - go(symbol, min(amount, settled)))
+            if amount - settled >= MIN_ORDER:
+                problems.append(
+                    f"{day}: a Bitcoin le faltan USD {amount - settled:,.2f}. Alpaca lo vende solo "
+                    f"contra dólares ya liquidados, y había USD {settled:,.2f}. Lo que falta queda "
+                    "en efectivo para la próxima rueda."
+                )
         cash = broker.account().cash
-    spare = cash - cushion
+    spare = cash - cushion - waiting
     if spare > engine.MIN_CHANGE * equity:
         go(CASH, spare)
     return problems
