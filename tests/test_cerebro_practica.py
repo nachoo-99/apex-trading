@@ -238,6 +238,61 @@ def test_bitcoin_only_takes_settled_dollars(alpaca, broker):
     assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.03, abs=0.001)
 
 
+class SettlingAlpaca(FakeAlpaca):
+    """What a fund is sold for only buys Bitcoin from the next session on."""
+
+    def __init__(self, unsettled: float = 0.0) -> None:
+        super().__init__()
+        self.unsettled = unsettled
+
+    def send(self, method, path, body=None):
+        self.settled = max(0.0, self.cash - self.unsettled)
+        if method == "POST" and body["symbol"] == engine.CRYPTO:
+            assert float(body.get("notional", 0)) <= self.settled + 0.01
+        before = self.cash
+        answer = super().send(method, path, body)
+        if method == "POST" and body["symbol"] != engine.CRYPTO:
+            self.unsettled += max(0.0, self.cash - before)
+        return answer
+
+
+def test_bitcoin_waits_in_cash_until_the_dollars_settle():
+    alpaca = SettlingAlpaca(unsettled=100_000)
+    broker = Practice(alpaca.send, sleep=lambda _: None)
+    state, events = begin(broker)
+    assert engine.CRYPTO not in alpaca.quantities
+    assert any("a Bitcoin le faltan USD" in e for e in events)
+    assert alpaca.cash == pytest.approx(10_500, rel=0.01)
+    assert state.rebalance_next
+
+    alpaca.unsettled = 0.0
+    events = operate(broker, state, history(DAY), DAY, DAY + timedelta(days=1))
+    assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.10, abs=0.006)
+    assert not any("Bitcoin le faltan" in e for e in events)
+    assert not state.rebalance_next
+
+
+def test_bitcoin_paid_with_treasury_bills_takes_one_more_session():
+    """It used to sell the bills, find them unsettled and buy them back, every day."""
+    alpaca = SettlingAlpaca()
+    broker = Practice(alpaca.send, sleep=lambda _: None)
+    state, _ = begin(broker, history(SPY=True))
+    alpaca.quantities[engine.CASH] += alpaca.quantities.pop(engine.CRYPTO)
+    for n in (1, 2):
+        alpaca.unsettled = 0.0
+        last, today = DAY + timedelta(days=n - 1), DAY + timedelta(days=n)
+        operate(broker, state, history(last, SPY=True), last, today)
+    assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.10, abs=0.006)
+    assert alpaca.lowest_cash >= 0
+
+
+def test_a_refused_bitcoin_order_also_keeps_its_dollars(alpaca, broker):
+    alpaca.refuse = {engine.CRYPTO}
+    _, events = begin(broker)
+    assert any("rechazó la orden de BTC/USD" in e for e in events)
+    assert alpaca.cash == pytest.approx(10_500, rel=0.01)
+
+
 def test_a_fall_past_the_limit_sells_everything_and_stays_out(alpaca, broker):
     state, _ = begin(broker)
     alpaca.prices |= dict.fromkeys(engine.WEIGHTS, 65.0)

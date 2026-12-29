@@ -11,6 +11,7 @@
 #   sudo bash scripts/cerebro.sh detalle    the same, and what each rule asks for
 #   sudo bash scripts/cerebro.sh rearmar    invest again after the brake
 #   sudo bash scripts/cerebro.sh riesgo arriesgado|normal   how much Bitcoin it may hold
+#   sudo bash scripts/cerebro.sh aporte 200 ana|cancelar   add (simulated) dollars, and whose
 #   sudo bash scripts/cerebro.sh quitar     stop it, keeping its history
 #
 # It doesn't touch the bot's containers, database or settings: it only uses the keys
@@ -124,10 +125,10 @@ LINES
         rm -f "$COMPANIES_CRON"
         ;;
     correr | operar | estado | detalle | rearmar) cerebro "$1" ;;
-    riesgo) cerebro "$@" ;;
+    riesgo | aporte) cerebro "$@" ;;
     quitar)
         rm -f "$CRON" "$PRACTICE_CRON" "$TRADER_CRON" "$COMPANIES_CRON"
         echo "Apagado. La historia queda en $STATE."
         ;;
-    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|ia|ia-apagar|empresas|empresas-apagar|estado|detalle|rearmar|riesgo|quitar" ;;
+    *) die "uso: sudo bash scripts/cerebro.sh instalar|practica|ia|ia-apagar|empresas|empresas-apagar|estado|detalle|rearmar|riesgo|aporte|quitar" ;;
 esac
