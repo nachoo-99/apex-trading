@@ -162,9 +162,13 @@ def practice_broker(env: dict[str, str]) -> practice.Practice:
 def check_practice(env: dict[str, str]) -> int:
     """Whether the paper account can be used, without sending anything."""
     try:
-        account = practice_broker(env).account()
+        broker = practice_broker(env)
+        account, missing = broker.account(), broker.not_available()
     except practice.BrokerError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if missing:
+        print(f"ERROR: Alpaca no vende por fracciones: {', '.join(missing)}", file=sys.stderr)
         return 1
     total = account.cash + sum(account.values.values())
     print(f"Cuenta de práctica de Alpaca lista: USD {total:,.2f} ficticios.")

@@ -204,7 +204,8 @@ Sirve para ver si las órdenes se cumplen como supone la simulación, con plata 
 sudo bash scripts/cerebro.sh practica
 ```
 
-- Usa las mismas reglas. Mira los cierres del día anterior y opera una vez por rueda, en los últimos 20 minutos. Vende primero y compra después. Lo que sobra va a BIL, salvo un colchón de 0,5%. Bitcoin se paga solo con dólares ya liquidados, y lo que se cobra por vender un fondo se liquida en la rueda siguiente: lo que falte queda en efectivo hasta entonces. La cuenta de práctica tiene que tener habilitadas las criptos.
+- Usa las mismas reglas. Mira los cierres del día anterior y opera una vez por rueda, en los últimos 20 minutos. Vende primero y compra después. Lo que sobra va a BIL, salvo un colchón de 0,5%.
+- **Bitcoin se compra con IBIT**, un fondo de BlackRock que tiene Bitcoin y cotiza como una acción, porque Alpaca no le habilitó las criptos a esta cuenta. Las reglas siguen mirando el precio de Bitcoin. El fondo cobra 0,25% por año, ya descontado de su precio, y solo opera con la bolsa abierta. La simulación sigue usando Bitcoin directo, así que esa parte puede dar un poco distinto.
 - Usa **todo el saldo de la cuenta de práctica**, que puede ser distinto de los USD 10.000 de la simulación. Por eso `estado` compara las dos en porcentaje, sobre los mismos días.
 - La cuenta tiene que ser solo del inversor. Si encuentra otra posición, por ejemplo una compra de prueba, no opera y avisa cuál es.
 - Nunca pide prestado ni manda dos veces la misma orden: cada parte tiene como máximo una compra y una venta por día.

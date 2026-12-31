@@ -14,20 +14,21 @@ from cerebro.practice import BrokerError, Practice, operate, start
 DAY = date(2026, 12, 23)
 YESTERDAY = DAY - timedelta(days=1)
 PARTS = (*engine.WEIGHTS, engine.CASH)
+FUND = "IBIT"  # what Bitcoin is bought with
 
 
 class FakeAlpaca:
     """Fills at ``prices``. ``refuse`` and ``lose`` make it fail on a symbol once asked."""
 
     def __init__(self, cash: float = 100_000.0) -> None:
-        self.prices = dict.fromkeys(PARTS, 100.0)
+        self.prices = dict.fromkeys((*PARTS, FUND), 100.0)
         self.cash = cash
         self.last_equity = cash
-        self.settled: float | None = None
         self.quantities: dict[str, float] = {}
         self.orders: list[dict] = []
         self.refuse: set[str] = set()
         self.lose: set[str] = set()
+        self.whole_only: set[str] = set()
         self.lowest_cash = cash
         self.now = "2026-12-23T15:41:00.123456789-05:00"
         self.closes = "2026-12-23T16:00:00-05:00"
@@ -44,20 +45,22 @@ class FakeAlpaca:
             return self.buy_or_sell(body)
         if url.path == "/v2/clock":
             return {"is_open": self.open, "timestamp": self.now, "next_close": self.closes}
+        if url.path.startswith("/v2/assets/"):
+            symbol = url.path.rsplit("/", 1)[1]
+            fractions = symbol not in self.whole_only
+            return {"symbol": symbol, "tradable": True, "fractionable": fractions}
         if url.path == "/v2/calendar":
             return [{"date": str(DAY - timedelta(days=n))} for n in (5, 2, 1, 0)]
         if url.path == "/v2/account":
-            settled = self.cash if self.settled is None else self.settled
             return {
                 "cash": str(self.cash),
                 "equity": str(self.equity),
                 "last_equity": str(self.last_equity),
-                "non_marginable_buying_power": str(settled),
             }
         if url.path == "/v2/positions":
             return [
                 {
-                    "symbol": s.replace("/", ""),
+                    "symbol": s,
                     "qty": str(q),
                     "market_value": str(q * self.prices.get(s, 1)),
                 }
@@ -75,7 +78,9 @@ class FakeAlpaca:
     def buy_or_sell(self, body):
         symbol = body["symbol"]
         assert body["client_order_id"] not in {o["client_order_id"] for o in self.orders}
-        assert body["time_in_force"] == ("ioc" if symbol == engine.CRYPTO else "day")
+        assert body["time_in_force"] == "day"
+        if "/" in symbol:
+            raise BrokerError("Alpaca respondió 422: crypto orders not allowed for account", 422)
         if symbol in self.refuse:
             raise BrokerError("Alpaca respondió 403: insufficient buying power", 403)
         price = self.prices[symbol]
@@ -106,7 +111,8 @@ class FakeAlpaca:
     def sent(self) -> list[tuple[str, str]]:
         return [(o["symbol"], o["side"]) for o in self.orders]
 
-    def weight(self, symbol: str) -> float:
+    def weight(self, part: str) -> float:
+        symbol = practice.BOUGHT_WITH.get(part, part)
         return self.quantities.get(symbol, 0.0) * self.prices[symbol] / self.equity
 
 
@@ -194,7 +200,7 @@ def test_sells_before_buying_and_frees_treasury_bills(alpaca, broker):
 
 
 def test_a_lost_answer_does_not_repeat_the_order(alpaca, broker):
-    alpaca.lose = {"SPY", engine.CRYPTO}
+    alpaca.lose = {"SPY", FUND}
     begin(broker)
     assert len(alpaca.orders) == len(set(alpaca.sent())) == 4
     assert alpaca.weight("SPY") == pytest.approx(0.54, abs=0.006)
@@ -232,70 +238,38 @@ def test_a_refused_order_is_told_and_tried_the_next_day(alpaca, broker):
     assert alpaca.weight("GLD") == pytest.approx(0.18, abs=0.006)
 
 
-def test_bitcoin_only_takes_settled_dollars(alpaca, broker):
-    alpaca.settled = 3_000.0
-    begin(broker)
-    assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.03, abs=0.001)
-
-
-class SettlingAlpaca(FakeAlpaca):
-    """What a fund is sold for only buys Bitcoin from the next session on."""
-
-    def __init__(self, unsettled: float = 0.0) -> None:
-        super().__init__()
-        self.unsettled = unsettled
-
-    def send(self, method, path, body=None):
-        self.settled = max(0.0, self.cash - self.unsettled)
-        if method == "POST" and body["symbol"] == engine.CRYPTO:
-            assert float(body.get("notional", 0)) <= self.settled + 0.01
-        before = self.cash
-        answer = super().send(method, path, body)
-        if method == "POST" and body["symbol"] != engine.CRYPTO:
-            self.unsettled += max(0.0, self.cash - before)
-        return answer
-
-
-def test_bitcoin_waits_in_cash_until_the_dollars_settle():
-    alpaca = SettlingAlpaca(unsettled=100_000)
-    broker = Practice(alpaca.send, sleep=lambda _: None)
+def test_bitcoin_is_bought_with_a_fund_and_counts_as_bitcoin(alpaca, broker):
+    alpaca.prices[FUND] = 27.11  # nothing like the price of Bitcoin, which the rules use
     state, events = begin(broker)
-    assert engine.CRYPTO not in alpaca.quantities
-    assert any("a Bitcoin le faltan USD" in e for e in events)
-    assert alpaca.cash == pytest.approx(10_500, rel=0.01)
-    assert state.rebalance_next
-
-    alpaca.unsettled = 0.0
-    events = operate(broker, state, history(DAY), DAY, DAY + timedelta(days=1))
+    assert (FUND, "buy") in alpaca.sent()
     assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.10, abs=0.006)
-    assert not any("Bitcoin le faltan" in e for e in events)
+    assert state.values[engine.CRYPTO] == pytest.approx(alpaca.quantities[FUND] * 27.11)
+    assert engine.CRYPTO in {t["symbol"] for t in state.trades}
+    assert "bitcoin" in events[0].lower()
     assert not state.rebalance_next
 
 
-def test_bitcoin_paid_with_treasury_bills_takes_one_more_session():
-    """It used to sell the bills, find them unsettled and buy them back, every day."""
-    alpaca = SettlingAlpaca()
-    broker = Practice(alpaca.send, sleep=lambda _: None)
+def test_bitcoin_kept_in_treasury_bills_is_bought_in_one_session(alpaca, broker):
+    """How the real account is now: Alpaca refused Bitcoin and its part is in bills."""
     state, _ = begin(broker, history(SPY=True))
-    alpaca.quantities[engine.CASH] += alpaca.quantities.pop(engine.CRYPTO)
-    for n in (1, 2):
-        alpaca.unsettled = 0.0
-        last, today = DAY + timedelta(days=n - 1), DAY + timedelta(days=n)
-        operate(broker, state, history(last, SPY=True), last, today)
+    alpaca.quantities[engine.CASH] += alpaca.quantities.pop(FUND)
+    state.rebalance_next = True
+    operate(broker, state, history(DAY, SPY=True), DAY, DAY + timedelta(days=1))
     assert alpaca.weight(engine.CRYPTO) == pytest.approx(0.10, abs=0.006)
     assert alpaca.lowest_cash >= 0
 
 
-def test_a_refused_bitcoin_order_also_keeps_its_dollars(alpaca, broker):
-    alpaca.refuse = {engine.CRYPTO}
-    _, events = begin(broker)
-    assert any("rechazó la orden de BTC/USD" in e for e in events)
-    assert alpaca.cash == pytest.approx(10_500, rel=0.01)
+def test_a_refused_fund_is_told_by_its_name(alpaca, broker):
+    alpaca.refuse = {FUND}
+    state, events = begin(broker)
+    assert any("rechazó la orden de IBIT" in e for e in events)
+    assert state.rebalance_next
+    assert alpaca.weight(engine.CASH) == pytest.approx(0.10, abs=0.006)
 
 
 def test_a_fall_past_the_limit_sells_everything_and_stays_out(alpaca, broker):
     state, _ = begin(broker)
-    alpaca.prices |= dict.fromkeys(engine.WEIGHTS, 65.0)
+    alpaca.prices |= dict.fromkeys((*engine.WEIGHTS, FUND), 65.0)
     alpaca.last_equity = alpaca.equity
     events = operate(broker, state, history(DAY), DAY, DAY + timedelta(days=1))
     assert any("FRENO" in e for e in events)
@@ -391,6 +365,14 @@ def test_refuses_settings_that_are_not_for_practice(command, alpaca):
     assert run("practica") == run("operar") == 1
     assert not alpaca.orders
     assert not (folder / "practica.json").exists()
+
+
+def test_the_check_says_what_alpaca_would_not_sell_by_fractions(command, alpaca, capsys):
+    run, _, _ = command
+    alpaca.whole_only = {FUND}
+    assert run("practica") == 1
+    assert "no vende por fracciones: IBIT" in capsys.readouterr().err
+    assert not alpaca.orders
 
 
 def test_rearm_reaches_the_paper_account(command):

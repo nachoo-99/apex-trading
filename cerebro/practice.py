@@ -3,6 +3,10 @@
 The rules are the ones in ``engine.py``. They decide with the previous close and
 trade near the current one, so this only acts in the last minutes of a session.
 
+Bitcoin is bought through a fund that holds it, because Alpaca doesn't let this
+account trade crypto. The rules keep looking at Bitcoin itself: the fund only exists
+since 2024, and they need more history than that.
+
 There is no setting to use a live account. The address below is the paper one, and
 Alpaca refuses the keys of a live account there.
 """
@@ -28,9 +32,12 @@ if TYPE_CHECKING:
     Send = Callable[[str, str, dict[str, Any] | None], Any]
 
 PAPER_URL = "https://paper-api.alpaca.markets"
+# What each part is bought with, where it isn't the part itself.
+BOUGHT_WITH = {CRYPTO: "IBIT"}
+PARTS = {BOUGHT_WITH.get(part, part): part for part in (*WEIGHTS, CASH)}
 # Before the close. Cron calls every ten minutes, so there are two chances.
 WINDOW = (timedelta(minutes=3), timedelta(minutes=20))
-MIN_ORDER = 10.0  # dollars: Alpaca's minimum for crypto
+MIN_ORDER = 10.0  # dollars: less than this isn't worth an order
 CUSHION = 0.005  # of the account, left in dollars because prices move while buying
 WAIT_SECONDS = 60
 NOT_FOUND = 404
@@ -48,7 +55,6 @@ class BrokerError(Exception):
 @dataclass
 class Account:
     cash: float
-    settled: float  # what crypto can be bought with
     last_equity: float  # at the previous close
     values: dict[str, float]
     quantities: dict[str, str]
@@ -95,11 +101,10 @@ class Practice:
 
     def account(self) -> Account:
         raw = self._send("GET", "/v2/account", None)
-        names = {s.replace("/", ""): s for s in (*WEIGHTS, CASH)}
         values = dict.fromkeys((*WEIGHTS, CASH), 0.0)
         quantities = {}
         for position in self._send("GET", "/v2/positions", None):
-            symbol = names.get(position["symbol"].replace("/", ""))
+            symbol = PARTS.get(position["symbol"])
             if symbol is None or float(position["qty"]) < 0:
                 raise BrokerError(
                     f"la cuenta de práctica tiene {position['qty']} de {position['symbol']}, que "
@@ -109,12 +114,16 @@ class Practice:
             quantities[symbol] = position["qty"]
         return Account(
             cash=float(raw["cash"]),
-            settled=float(raw["non_marginable_buying_power"]),
             # A new account has no previous close.
             last_equity=float(raw["last_equity"] or 0) or float(raw["equity"]),
             values=values,
             quantities=quantities,
         )
+
+    def not_available(self) -> list[str]:
+        """What the investor buys and Alpaca wouldn't sell it by amount of dollars."""
+        assets = [self._send("GET", f"/v2/assets/{symbol}", None) for symbol in PARTS]
+        return [a["symbol"] for a in assets if not (a["tradable"] and a["fractionable"])]
 
     def trade(self, day: date, symbol: str, amount: float, quantity: str | None = None) -> Any:
         """Buy or sell at the market and wait for it. Returns the finished order.
@@ -123,13 +132,14 @@ class Practice:
         so repeating a run finds the order it had sent instead of sending another.
         """
         side = "buy" if amount > 0 else "sell"
-        name = f"cerebro-{day}-{symbol.replace('/', '')}-{side}"
+        bought = BOUGHT_WITH.get(symbol, symbol)
+        name = f"cerebro-{day}-{bought}-{side}"
         size = {"qty": quantity} if quantity else {"notional": f"{abs(amount):.2f}"}
         order = {
-            "symbol": symbol,
+            "symbol": bought,
             "side": side,
             "type": "market",
-            "time_in_force": "ioc" if symbol == CRYPTO else "day",
+            "time_in_force": "day",
             "client_order_id": name,
         }
         sent = self._find(name)
@@ -152,7 +162,6 @@ class Practice:
         """What this account bought and sold that day, whichever try sent it."""
         query = {"status": "all", "limit": "100", "direction": "asc", "after": f"{day}T00:00:00Z"}
         orders = self._send("GET", "/v2/orders?" + urllib.parse.urlencode(query), None)
-        names = {s.replace("/", ""): s for s in (*WEIGHTS, CASH)}
         trades = []
         for order in orders:
             quantity = float(order["filled_qty"] or 0)
@@ -160,7 +169,7 @@ class Practice:
                 continue
             price = float(order["filled_avg_price"])
             amount = round(quantity * price * (1 if order["side"] == "buy" else -1), 2)
-            symbol = names[order["symbol"].replace("/", "")]
+            symbol = PARTS[order["symbol"]]
             trades.append(
                 {"day": day.isoformat(), "symbol": symbol, "amount": amount, "price": price}
             )
@@ -237,31 +246,27 @@ def _execute(
     targets: dict[str, float],
     day: date,
 ) -> list[str]:
-    """Sell, then buy with what there is, then leave the rest in Treasury bills.
-
-    What a stock or fund is sold for settles the next session, and Bitcoin only takes
-    settled dollars. So what it couldn't buy stays in cash: in Treasury bills it would
-    have to be sold again the next day, and would never be settled in time.
-    """
+    """Sell, then buy with what there is, then leave the rest in Treasury bills."""
     problems: list[str] = []
 
-    def go(symbol: str, amount: float, quantity: str | None = None) -> float:
-        """Dollars bought or sold."""
+    def go(symbol: str, amount: float, quantity: str | None = None) -> None:
         if abs(amount) < MIN_ORDER and not quantity:
-            return 0.0
+            return
         try:
             order = broker.trade(day, symbol, amount, quantity)
         except BrokerError as exc:
             # 403 and 422 are Alpaca's answers to an order it won't take.
             if exc.status not in (403, 422):
                 raise
-            problems.append(f"{day}: Alpaca rechazó la orden de {symbol}: {exc}")
-            return 0.0
+            problems.append(
+                f"{day}: Alpaca rechazó la orden de {BOUGHT_WITH.get(symbol, symbol)}: {exc}"
+            )
+            return
         if order["status"] != "filled":
-            problems.append(f"{day}: la orden de {symbol} quedó en {order['status']}")
-        return float(order["filled_qty"] or 0) * float(order["filled_avg_price"] or 0)
+            problems.append(
+                f"{day}: la orden de {BOUGHT_WITH.get(symbol, symbol)} quedó en {order['status']}"
+            )
 
-    waiting = 0.0
     cushion = CUSHION * equity
     sales = {s: c for s, c in changes.items() if c < 0}
     buys = {s: c for s, c in changes.items() if c > 0}
@@ -279,22 +284,10 @@ def _execute(
         cash = broker.account().cash
     if buys:
         fits = min(1.0, max(0.0, cash - cushion) / sum(buys.values()))
-        # Bitcoin first: it only takes settled dollars, and the funds would use them up.
-        for symbol in sorted(buys, key=lambda s: s != CRYPTO):
-            amount = buys[symbol] * fits
-            if symbol != CRYPTO:
-                go(symbol, amount)
-                continue
-            settled = max(0.0, broker.account().settled)
-            waiting = max(0.0, amount - go(symbol, min(amount, settled)))
-            if amount - settled >= MIN_ORDER:
-                problems.append(
-                    f"{day}: a Bitcoin le faltan USD {amount - settled:,.2f}. Alpaca lo vende solo "
-                    f"contra dólares ya liquidados, y había USD {settled:,.2f}. Lo que falta queda "
-                    "en efectivo para la próxima rueda."
-                )
+        for symbol, change in buys.items():
+            go(symbol, change * fits)
         cash = broker.account().cash
-    spare = cash - cushion - waiting
+    spare = cash - cushion
     if spare > engine.MIN_CHANGE * equity:
         go(CASH, spare)
     return problems
